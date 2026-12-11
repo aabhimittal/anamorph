@@ -55,7 +55,7 @@ def tierb(a):
                           yield_log10=a.yield_log10)
             row = {"clip": clip.name, "config": cfg, "seconds": round(r["seconds"], 1)}
             if knobs.smo:
-                row["pfr"] = round(float(r["litho"].pfr()), 3)
+                row["pfr"] = round(r["litho"].pfr().item(), 3)
             row |= {k: v for k, v in ev.items() if k != "log10_pfail"}
             if a.trials:
                 kind, lp, mc, v = _validate(r["litho"], r["mask"], clip, a.trials)
