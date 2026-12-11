@@ -28,7 +28,7 @@ from anamorph.mask.mrc_morph import mrc_penalty, mrc_violations
 from anamorph.optics.m3d import thin_mask
 from anamorph.optics.socs import SOCS
 from anamorph.opt.metrics import ICCAD13, epe_violations, ils_at_edges, shot_count
-from anamorph.resist.dose import at_dose, dose_to_yield
+from anamorph.resist.dose import dose_to_yield
 from anamorph.resist.grf_stochastic import GRFModel
 from anamorph.resist.rice_pfail import Gauge, log_pfail
 
@@ -50,7 +50,6 @@ class Knobs:
     reinit_every: int = 0
     ste_frac: float = 0.3          # final fraction of iterations run on the binarized mask
     tail: str = "saddlepoint"
-    pfail_at_yield: float = 0.0    # <0: P_fail term at the dose where log10 sum P_fail = this, not the card dose
     socs_energy: float = 0.995
     smo: bool = False              # also optimize the source weights (opt/smo.py)
     pfr_min: float = 0.2           # SMO: minimum pupil-fill ratio
@@ -124,10 +123,7 @@ def optimize(target: torch.Tensor, card: Card, knobs: Knobs = Knobs(), gauges: l
                  "pvb": (((z[1] - target) ** 2).sum() + ((z[2] - target) ** 2).sum()) / area}
         loss = knobs.w_l2 * terms["l2"] + knobs.w_pvb * terms["pvb"]
         if knobs.lambda_pfail > 0 and gauges:
-            if knobs.pfail_at_yield < 0 and it % 10 == 0:  # d log P/d mask at D* is parallel to -dD*/d mask
-                resist = at_dose(litho.resist, dose_to_yield(litho.resist, i_nom.detach(), gauges,
-                                                             knobs.pfail_at_yield, knobs.tail))
-            lp = log_pfail(resist if knobs.pfail_at_yield < 0 else litho.resist, i_nom, gauges, knobs.tail)
+            lp = log_pfail(litho.resist, i_nom, gauges, knobs.tail)
             lp = torch.cat([lp, lp.new_tensor([math.log(knobs.pfail_floor)])])
             terms["log10_pfail"] = torch.logsumexp(lp, 0) / math.log(10)
             loss = loss + knobs.lambda_pfail * terms["log10_pfail"]

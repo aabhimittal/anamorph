@@ -71,17 +71,15 @@ def fronts(a):
     same number of points, shared w=0 endpoint (EPE-only). The headline per method is the
     lowest dose-to-yield among manufacturable points (EPE <= budget, 0 MRC violations)."""
     card = load_card(a.card)
-    sweeps = {"nils": ("w_nils", a.nils_grid, {}), "stochastic": ("lambda_pfail", a.lam_grid, {})}
-    if a.at_yield:
-        sweeps["stochastic_at_yield"] = ("lambda_pfail", a.lam_grid, {"pfail_at_yield": a.yield_log10})
+    sweeps = {"nils": ("w_nils", a.nils_grid), "stochastic": ("lambda_pfail", a.lam_grid)}
     if a.methods:
         sweeps = {k: v for k, v in sweeps.items() if k in a.methods.split(",")}
     for name in a.clips.split(","):
         clip = CLIPS[name]()
         best = {}
-        for method, (knob, grid, extra) in sweeps.items():
+        for method, (knob, grid) in sweeps.items():
             for w, w_mrc in itertools.product(map(float, grid.split(",")), map(float, a.mrc_grid.split(","))):
-                knobs = Knobs(iters=a.iters, w_mrc=w_mrc, **{knob: w}, **extra)
+                knobs = Knobs(iters=a.iters, w_mrc=w_mrc, **{knob: w})
                 set_determinism(knobs.seed)
                 r = optimize(clip.target, card, knobs, clip.gauges)
                 ev = evaluate(r["mask"], clip.target, card, r["litho"], clip.gauges, epe_rule=HIGHNA,
@@ -164,7 +162,6 @@ def main(argv=None):
     f.add_argument("--lam-grid", default="0,0.1,0.3,1,3")
     f.add_argument("--yield-log10", type=float, default=-9.0, help="clip P_fail target for dose_to_yield")
     f.add_argument("--epe-budget", type=int, default=0)
-    f.add_argument("--at-yield", action="store_true", help="add the stochastic loss evaluated at the dose-to-yield")
     f.add_argument("--methods", default="", help="comma list to run a subset (default: all)")
     a_ = sub.add_parser("tiera")
     a_.add_argument("--openilt", required=True, help="path to an OpenILT checkout (kernels + ICCAD2013 glp)")
