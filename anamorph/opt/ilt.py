@@ -28,6 +28,7 @@ from anamorph.mask.mrc_morph import mrc_penalty, mrc_violations
 from anamorph.optics.m3d import thin_mask
 from anamorph.optics.socs import SOCS
 from anamorph.opt.metrics import ICCAD13, epe_violations, ils_at_edges, shot_count
+from anamorph.resist.dose import at_dose, dose_to_yield
 from anamorph.resist.grf_stochastic import GRFModel
 from anamorph.resist.rice_pfail import Gauge, log_pfail
 
@@ -49,7 +50,10 @@ class Knobs:
     reinit_every: int = 0
     ste_frac: float = 0.3          # final fraction of iterations run on the binarized mask
     tail: str = "saddlepoint"
+    pfail_at_yield: float = 0.0    # <0: P_fail term at the dose where log10 sum P_fail = this, not the card dose
     socs_energy: float = 0.995
+    smo: bool = False              # also optimize the source weights (opt/smo.py)
+    pfr_min: float = 0.2           # SMO: minimum pupil-fill ratio
     seed: int = 0
 
 
@@ -93,12 +97,16 @@ def optimize(target: torch.Tensor, card: Card, knobs: Knobs = Knobs(), gauges: l
     """litho: optional prebuilt forward model (e.g. bench.iccad13.ICCAD13Litho)."""
     torch.manual_seed(knobs.seed)
     target = target.to(torch.float64)
+    if litho is None and knobs.smo:
+        from anamorph.opt.smo import SourceLitho
+        litho = SourceLitho(card, target.shape, m3d, knobs.pfr_min)
     litho = litho or Litho(card, target.shape, knobs.socs_energy, m3d)
+    src = getattr(litho, "parameters", list)()   # learnable source (SMO), else []
     param = MaskParam(target if init is None else init, knobs.mask, knobs.beta)
-    opt = torch.optim.Adam(param.parameters(), lr=knobs.lr)
+    opt = torch.optim.Adam(list(param.parameters()) + src, lr=knobs.lr)
     area = float(target.sum().clamp(min=1))
     hist = []
-    best = (math.inf, param.binary())
+    best = (math.inf, param.binary(), [p.detach().clone() for p in src])
     t0 = time.time()
     for it in range(knobs.iters):
         lr, reinit, hard = step_policy(it, knobs)
@@ -116,7 +124,10 @@ def optimize(target: torch.Tensor, card: Card, knobs: Knobs = Knobs(), gauges: l
                  "pvb": (((z[1] - target) ** 2).sum() + ((z[2] - target) ** 2).sum()) / area}
         loss = knobs.w_l2 * terms["l2"] + knobs.w_pvb * terms["pvb"]
         if knobs.lambda_pfail > 0 and gauges:
-            lp = log_pfail(litho.resist, i_nom, gauges, knobs.tail)
+            if knobs.pfail_at_yield < 0 and it % 10 == 0:  # d log P/d mask at D* is parallel to -dD*/d mask
+                resist = at_dose(litho.resist, dose_to_yield(litho.resist, i_nom.detach(), gauges,
+                                                             knobs.pfail_at_yield, knobs.tail))
+            lp = log_pfail(resist if knobs.pfail_at_yield < 0 else litho.resist, i_nom, gauges, knobs.tail)
             lp = torch.cat([lp, lp.new_tensor([math.log(knobs.pfail_floor)])])
             terms["log10_pfail"] = torch.logsumexp(lp, 0) / math.log(10)
             loss = loss + knobs.lambda_pfail * terms["log10_pfail"]
@@ -126,25 +137,34 @@ def optimize(target: torch.Tensor, card: Card, knobs: Knobs = Knobs(), gauges: l
         if knobs.w_bin > 0:
             terms["bin"] = (4 * m_soft * (1 - m_soft)).mean()
             loss = loss + knobs.w_bin * terms["bin"]
+        if src:
+            terms["pfr_penalty"] = litho.penalty()
+            loss = loss + terms["pfr_penalty"]
         if knobs.w_nils > 0:
             terms["ils"] = ils_at_edges(i_nom, target.numpy(), card.pixel_nm).mean()
             loss = loss - knobs.w_nils * terms["ils"]
         if hard and loss.item() - knobs.w_bin * terms.get("bin", loss.new_zeros(())).item() < best[0]:
-            best = (loss.item() - knobs.w_bin * terms.get("bin", loss.new_zeros(())).item(), m.detach().clone())
+            best = (loss.item() - knobs.w_bin * terms.get("bin", loss.new_zeros(())).item(), m.detach().clone(),
+                    [p.detach().clone() for p in src])
         loss.backward()
         opt.step()
         hist.append({k: v.item() for k, v in terms.items()} | {"loss": loss.item(), "hard": hard})
         if log_every and it % log_every == 0:
             print(it, {k: round(v, 5) for k, v in hist[-1].items()}, flush=True)
     mask = best[1] if math.isfinite(best[0]) else param.binary()
+    with torch.no_grad():
+        for p, b in zip(src, best[2]):   # the source that goes with the best mask
+            p.copy_(b)
     return {"mask": mask, "mask_soft": param().detach(), "history": hist,
             "seconds": time.time() - t0, "litho": litho}
 
 
 @torch.no_grad()
 def evaluate(mask: torch.Tensor, target: torch.Tensor, card: Card, litho: Litho | None = None,
-             gauges: list[Gauge] | None = None, tail: str = "saddlepoint", epe_rule=ICCAD13) -> dict:
-    """Binary-mask metrics. PVB in px (= nm^2 at 1 nm pixels), L2 in px."""
+             gauges: list[Gauge] | None = None, tail: str = "saddlepoint", epe_rule=ICCAD13,
+             yield_log10: float | None = None) -> dict:
+    """Binary-mask metrics. PVB in px (= nm^2 at 1 nm pixels), L2 in px.
+    yield_log10: also report dose_to_yield, the dose (mJ/cm^2) where log10 sum P_fail = it."""
     litho = litho or Litho(card, mask.shape)
     i_nom, i_max, i_min = litho.aerials(mask.to(torch.float64))
     zn, zx, zm = (litho.resist.hard_print(i).numpy() for i in (i_nom, i_max, i_min))
@@ -160,4 +180,6 @@ def evaluate(mask: torch.Tensor, target: torch.Tensor, card: Card, litho: Litho 
             sel = np.array([g.kind == kind for g in gauges])
             out[f"log10_pfail_{kind}_max"] = float(lp[sel].max())
         out["log10_pfail"] = lp.tolist()
+        if yield_log10 is not None:
+            out["dose_to_yield"] = dose_to_yield(litho.resist, i_nom, gauges, yield_log10, tail)
     return out

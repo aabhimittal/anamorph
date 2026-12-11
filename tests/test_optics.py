@@ -79,3 +79,17 @@ def test_m3d_boundary_layer_learns_a_shadowing_operator():
     model = BoundaryLayerM3D(5).double()
     hist = fit(model, masks, ref, CARD, iters=200, lr=0.02)
     assert hist[-1] < 1e-3 * hist[0]
+
+
+def test_source_litho_equals_abbe_on_the_card_source():
+    """SMO forward model: with the free-form points outside the card's source switched off,
+    the learnable-source Abbe sum is the card's Abbe image, at nominal focus and defocus."""
+    from anamorph.opt.smo import SourceLitho
+    card = dc.replace(CARD, pw_focus_nm=15.0)
+    lit = SourceLitho(card, (64, 64))
+    with torch.no_grad():
+        lit.logits[lit.logits < -1] = -float("inf")
+        i_nom, _, i_min = lit.aerials(_mask())
+    t = thin_mask(_mask(), card)
+    assert torch.allclose(i_nom, abbe_image(t, card), atol=1e-5)
+    assert torch.allclose(i_min / (1 - card.pw_dose), abbe_image(t, card, 15.0), atol=1e-5)
