@@ -278,6 +278,42 @@ them with the commands above.
    - **The stochastic masks buy dose with area.** L2 grows (T2T: 1032 vs 464 px; L/S: 680
      vs 0) while EPE stays 0. The features widen inside the 3 nm EPE tolerance, which
      raises the margin to threshold and hence D\*. A tighter EPE rule would shrink this gain.
+10. **SMO lowers dose-to-yield by 6–25%, and the gain is not just a narrower pupil.**
+    `Knobs(smo=True)` / `tierb --smo` learns softmax weights over every source point with
+    σ ≤ 0.9, starting from the card dipole, under a pupil-fill-ratio floor of 0.2.
+    - The forward model is checked against Abbe. With the off-card points switched off,
+      it equals the card's Abbe image to 2.6e-7 (`test_source_litho_equals_abbe_on_the_card_source`).
+    - Settings: 100 iterations, the best fixed-source λ and `w_mrc` per clip from finding 9,
+      single seed.
+
+    D\* (mJ/cm², target 1e-9), every entry with EPE 0:
+
+    | clip | card dipole (PFR 0.35) | best parametric dipole at PFR 0.18–0.24 | **SMO** | card + stochastic | SMO + stochastic |
+    |---|---|---|---|---|---|
+    | L/S p24 | 49.6 | 52.4 | **46.6** (−6%) | 42.1 | 39.1, MRC 280 ✗ |
+    | T2T p24 g16 | 61.3 | 49.0 (σ 0.7–0.9, 120°) | **46.1** (−25%) | 26.8 | 26.7 |
+    | via p32 | 34.8 | 39.5 | **26.4** (−24%) | 31.8 | 27.0 |
+
+    The parametric control used four variants: opening 50° or 70°, and σ_in 0.5, 0.6 or 0.7.
+    Every SMO and parametric entry passes MRC except the one marked ✗.
+    - **The control matters.** Every learned source ends at the fill floor (PFR
+      0.20–0.23), so the obvious suspicion is that SMO just narrowed the pupil. It did more
+      than that. The parametric dipoles at the same fill are worse than the card dipole on
+      L/S and vias, and SMO beats the best of them on all three clips. The gain comes from
+      re-weighting within the dipole, specific to each clip.
+    - **It is free-form only in name here.** At most 0.2% of the weight left the card
+      dipole's support. The off-card points start at logit −8 and never turned on within
+      100 iterations. That might be a real optimum or the initialization; it was not tested.
+    - **Gains don't compound with the stochastic loss.** Joint SMO + stochastic is no
+      better than either alone on T2T and vias, and on L/S it breaks MRC. Its λ and `w_mrc`
+      were tuned for a fixed source, so this is untuned, not a negative result. The best
+      manufacturable results so far are L/S 42.1 (fixed + stochastic), T2T about 26
+      (stochastic, either source) and vias 26.4 (SMO alone).
+    - **Cost.** SMO runs take 86–169 s, against 2–20 s for fixed-source SOCS runs: 10–40×
+      the wall-clock for the same iterations. That breaks HARNESS's equal-wall-clock rule,
+      so these numbers are equal-iteration comparisons.
+    - **Not modelled.** The light cost of a low-fill illuminator, and source smoothness or
+      manufacturability beyond the fill floor. The gain depends on `pfr_min=0.2`.
 
 ## Milestones (honest status)
 
