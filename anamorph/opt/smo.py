@@ -9,11 +9,13 @@ normalization lets near-zero points still move.
 """
 from __future__ import annotations
 
+import math
+
 import torch
 
 from anamorph.card import Card
 from anamorph.opt.ilt import Litho
-from anamorph.optics.pupil import check_sampling, freq_grid, pupil_components, source_points
+from anamorph.optics.pupil import check_sampling, pupil_components, source_points
 from anamorph.resist.grf_stochastic import GRFModel
 
 
@@ -28,7 +30,14 @@ class SourceLitho(Litho):
         self.logits = torch.where(on, 0.0, off).to(torch.float64).requires_grad_()
         # pupil-fill ratio is relative to the full sigma <= 1 pupil
         self.n_pupil = len(source_points(card.replace(src_shape="conventional", src_sigma_out=1.0))[0])
-        fy, fx = freq_grid(shape, card.pixel_nm, card.pixel_nm)
+        # Fields are band-limited to |f| <= NA(1+sigma)/lambda, intensities to twice that: compute the
+        # fields on a coarse M-grid holding those frequencies and Fourier-upsample only the summed image.
+        fmax = card.na * (1 + card.source.sigma_out) / card.wavelength_nm
+        self.shape, self.idx = tuple(shape), []
+        for n in shape:
+            m = min(n, 4 * math.ceil(fmax * n * card.pixel_nm) + 2)
+            self.idx.append(torch.fft.fftfreq(m, 1 / m).round().long())   # signed frequency index
+        fy, fx = torch.meshgrid(*[i.double() / (n * card.pixel_nm) for i, n in zip(self.idx, shape)], indexing="ij")
         fs = pts * card.na / card.wavelength_nm
         self.pupils, self.clear = [], []
         for focus in (0.0, card.pw_focus_nm):
@@ -51,11 +60,16 @@ class SourceLitho(Litho):
         return 10.0 * (self.pfr_min - self.pfr()).clamp(min=0)
 
     def _image(self, spec, k, w):
-        i_s = torch.fft.ifft2(spec * self.pupils[k]).abs().pow(2).sum(0).to(torch.float64)  # (S, H, W)
-        return torch.einsum("s,shw->hw", w, i_s) / (w @ self.clear[k])
+        i_s = torch.fft.ifft2(spec * self.pupils[k]).abs().pow(2).sum(0).to(torch.float64)  # (S, M, M)
+        img = torch.einsum("s,shw->hw", w, i_s) / (w @ self.clear[k])
+        (my, mx), (ny, nx) = img.shape, self.shape
+        iy, ix = (i % n for i, n in zip(self.idx, self.shape))
+        up = torch.zeros(self.shape, dtype=torch.complex128).index_put((iy[:, None], ix[None, :]), torch.fft.fft2(img))
+        return torch.fft.ifft2(up).real * (my * mx / (ny * nx))   # (M/N)^2 field scaling, times the upsample
 
     def aerials(self, m):
-        spec = torch.fft.fft2(self.transmission(m).to(torch.complex64))
+        iy, ix = (i % n for i, n in zip(self.idx, self.shape))
+        spec = torch.fft.fft2(self.transmission(m).to(torch.complex64))[..., iy[:, None], ix[None, :]]
         w, d = self.weights(), self.card.pw_dose
         i_nom = self._image(spec, 0, w)
         return i_nom, i_nom * (1 + d), self._image(spec, 1, w) * (1 - d)
