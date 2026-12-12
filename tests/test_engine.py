@@ -11,7 +11,7 @@ from anamorph.card import load_card
 from anamorph.fullchip.tiling import run_tiled
 from anamorph.harness.run import record, set_determinism
 from anamorph.io.gds import read_raster, write_mask
-from anamorph.mask.mrc_morph import mrc_violations, se_size
+from anamorph.mask.mrc_morph import mrc_project, mrc_violations, se_size
 from anamorph.opt.ilt import Knobs, evaluate, optimize
 from anamorph.opt.metrics import HIGHNA, epe_violations, rectangles
 
@@ -26,6 +26,18 @@ def test_anamorphic_mrc_is_anisotropic():
     m[:, 30:35] = 1             # 5 px wide in x: violates the 7 px x-rule
     assert mrc_violations(m, CARD) > 0
     assert mrc_violations(m.T.copy(), CARD) == 0   # 5 px tall in y: fine under the 3 px y-rule
+
+
+def test_mrc_project_removes_slivers_and_notches_and_keeps_clean_masks():
+    clean = np.zeros((64, 64))
+    clean[:, 20:40] = 1                         # a 20 px line, wrapping in y
+    m = clean.copy()
+    m[10:20, 50:53] = 1                         # 3 px sliver (< 7 px x-rule)
+    m[30, 20:40] = 0                            # 1 px notch across the line (< 3 px y space rule)
+    assert mrc_violations(m, CARD) > 0
+    assert mrc_violations(mrc_project(m, CARD), CARD) == 0
+    assert (mrc_project(m, CARD) == clean).all()
+    assert (mrc_project(clean, CARD) == clean).all()
 
 
 def test_epe_and_shots():

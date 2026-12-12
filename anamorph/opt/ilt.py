@@ -24,7 +24,7 @@ import torch
 
 from anamorph.card import Card
 from anamorph.mask.levelset import MaskParam
-from anamorph.mask.mrc_morph import mrc_penalty, mrc_violations
+from anamorph.mask.mrc_morph import mrc_penalty, mrc_project, mrc_violations
 from anamorph.optics.m3d import thin_mask
 from anamorph.optics.socs import SOCS
 from anamorph.opt.metrics import ICCAD13, epe_violations, ils_at_edges, shot_count
@@ -54,6 +54,7 @@ class Knobs:
     smo: bool = False              # also optimize the source weights (opt/smo.py)
     pfr_min: float = 0.2           # SMO: minimum pupil-fill ratio
     init_noise: float = 0.0        # seeded Gaussian jitter on the initial mask parameters (the only use of seed)
+    mrc_project: bool = False      # snap the final binary mask to MRC (hard open, then close)
     seed: int = 0
 
 
@@ -152,6 +153,8 @@ def optimize(target: torch.Tensor, card: Card, knobs: Knobs = Knobs(), gauges: l
         if log_every and it % log_every == 0:
             print(it, {k: round(v, 5) for k, v in hist[-1].items()}, flush=True)
     mask = best[1] if math.isfinite(best[0]) else param.binary()
+    if knobs.mrc_project:
+        mask = torch.from_numpy(mrc_project(mask.numpy(), card))
     with torch.no_grad():
         for p, b in zip(src, best[2]):   # the source that goes with the best mask
             p.copy_(b)

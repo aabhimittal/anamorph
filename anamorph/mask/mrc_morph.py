@@ -49,6 +49,24 @@ def mrc_penalty(m: torch.Tensor, card: Card, tau: float = 0.05) -> torch.Tensor:
     return loss
 
 
+def mrc_project(mask_bin: np.ndarray, card: Card, rounds: int = 4) -> np.ndarray:
+    """Hard open (width rule) then close (space rule), periodic, repeated until a fixed point.
+    shortcut: open/close only removes slivers and fills notches; it does not move edges, so a
+    mask far from clean can still fail (mrc_violations reports what is left)."""
+    p = 32
+    b = np.pad(mask_bin > 0.5, p, mode="wrap")
+    for _ in range(rounds):
+        prev = b
+        if card.mrc_width_reticle_nm > 0:
+            b = binary_opening(b, np.ones(se_size(card.mrc_width_reticle_nm, card), bool))
+        if card.mrc_space_reticle_nm > 0:
+            b = binary_closing(b, np.ones(se_size(card.mrc_space_reticle_nm, card), bool))
+        b = np.pad(b[p:-p, p:-p], p, mode="wrap")   # re-wrap so the borders stay periodic
+        if (b == prev).all():
+            break
+    return b[p:-p, p:-p].astype(mask_bin.dtype)
+
+
 def mrc_violations(mask_bin: np.ndarray, card: Card) -> int:
     """Pixels removed by opening (too narrow) or filled by closing (gap too small); periodic."""
     p = 32
