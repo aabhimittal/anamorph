@@ -53,6 +53,7 @@ class Knobs:
     socs_energy: float = 0.995
     smo: bool = False              # also optimize the source weights (opt/smo.py)
     pfr_min: float = 0.2           # SMO: minimum pupil-fill ratio
+    init_noise: float = 0.0        # seeded Gaussian jitter on the initial mask parameters (the only use of seed)
     seed: int = 0
 
 
@@ -102,6 +103,9 @@ def optimize(target: torch.Tensor, card: Card, knobs: Knobs = Knobs(), gauges: l
     litho = litho or Litho(card, target.shape, knobs.socs_energy, m3d)
     src = getattr(litho, "parameters", list)()   # learnable source (SMO), else []
     param = MaskParam(target if init is None else init, knobs.mask, knobs.beta)
+    if knobs.init_noise > 0:
+        with torch.no_grad():
+            param.theta.add_(knobs.init_noise * torch.randn_like(param.theta))
     opt = torch.optim.Adam(list(param.parameters()) + src, lr=knobs.lr)
     area = float(target.sum().clamp(min=1))
     hist = []

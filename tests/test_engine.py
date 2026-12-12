@@ -109,3 +109,54 @@ def test_smo_learns_the_source_within_the_fill_limit():
     assert (lit.weights() - w0).abs().sum() > 0.05
     assert float(lit.pfr()) > 0.3 - 0.02
     assert evaluate(r["mask"], clip.target, CARD, lit, clip.gauges)["l2"] >= 0
+
+
+def _max_gap(hand, autos, n):
+    """Largest distance from a hand-gauge sample to the nearest same-sense auto-gauge sample (periodic)."""
+    from anamorph.resist.rice_pfail import sample_path
+    a = [(g.sense, sample_path(g.points, 0.25)[0].numpy()) for g in autos]
+    worst = 0.0
+    for g in hand:
+        xy = sample_path(g.points, 0.5)[0].numpy()
+        d = np.full(len(xy), np.inf)
+        for s, axy in a:
+            if s == g.sense:
+                dd = np.abs(xy[:, None] - axy[None]) % n
+                d = np.minimum(d, np.hypot(*np.minimum(dd, n - dd).transpose(2, 0, 1)).min(1))
+        worst = max(worst, float(d.max()))
+    return worst
+
+
+def test_auto_gauges_recover_the_hand_gauges():
+    from anamorph.bench.gauges import auto_gauges
+    for clip in suite():
+        auto = auto_gauges(clip.target)
+        gap = _max_gap(clip.gauges, auto, clip.target.shape[0])
+        # t2t: auto stops one line width (12 px) before the tip, at y=27; the hand gauge at y=32
+        assert gap <= (5.0 if clip.name.startswith("t2t") else 1e-9), (clip.name, gap)
+        assert len(auto) >= len(clip.gauges)
+
+
+def test_auto_gauges_on_a_gds_window(tmp_path):
+    """A line and a pad drawn in GDS: the line gets a trimmed break gauge, the pad a missing
+    gauge, the space between them a bridge gauge, and nothing within the seam margin."""
+    import gdstk
+    from anamorph.bench.gauges import auto_gauges
+    lib = gdstk.Library(unit=1e-9, precision=1e-12)
+    c = lib.new_cell("TOP")
+    c.add(gdstk.rectangle((100, 50), (160, 590), layer=11))     # 60 nm x 540 nm line
+    c.add(gdstk.rectangle((240, 250), (320, 330), layer=11))    # 80 nm pad, 80 nm away
+    lib.write_gds(tmp_path / "w.gds")
+    t = read_raster(tmp_path / "w.gds", 11, 0, (0, 0, 640, 640), 5.0)   # 5x shrink -> 128 px
+    g = auto_gauges(t, margin=16)
+    kinds = sorted(x.kind for x in g)
+    assert kinds.count("break") == 1 and kinds.count("missing") == 1 and "bridge" in kinds, kinds
+    brk = next(x for x in g if x.kind == "break")
+    assert brk.points[0][0] == 25.5 and brk.points[0][1] >= 16 + 12   # line center, trimmed
+    assert all(16 <= p <= 111 for x in g for q in x.points for p in q)
+
+
+def test_init_noise_makes_the_seed_matter_and_stays_deterministic():
+    clip = line_space(24, 12, periods=2)
+    run = lambda s: optimize(clip.target, CARD, Knobs(iters=10, init_noise=0.5, seed=s), clip.gauges)["mask_soft"]
+    assert torch.equal(run(1), run(1)) and not torch.equal(run(1), run(2))

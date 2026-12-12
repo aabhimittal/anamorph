@@ -18,6 +18,7 @@ import torch
 import torch.nn.functional as F
 
 from anamorph.bench import euv_clips
+from anamorph.bench.gauges import auto_gauges
 from anamorph.card import load_card
 from anamorph.harness.mc_stochastic import mc_pfail, verdict
 from anamorph.harness.run import record, set_determinism
@@ -27,6 +28,34 @@ from anamorph.opt.metrics import HIGHNA
 CLIPS = {"ls": lambda: euv_clips.line_space(24, 12), "ls28": lambda: euv_clips.line_space(28, 14),
          "t2t": lambda: euv_clips.tip_to_tip(24, 12, 16), "via": lambda: euv_clips.via_array(32, 16),
          "via36": lambda: euv_clips.via_array(36, 18)}
+
+
+def _clips(a):
+    """Synthetic clips from --clips plus GDS windows from --gds; gauges auto-placed unless --gauges hand."""
+    out = [CLIPS[n]() for n in a.clips.split(",") if n]
+    if a.gauges == "auto":
+        for c in out:
+            c.gauges = auto_gauges(c.target)
+    if a.gds:
+        from anamorph.io.gds import read_raster
+        for w in a.windows.split(";"):
+            x0, y0 = map(float, w.split(","))
+            t = read_raster(a.gds, a.layer, a.datatype, (x0, y0, x0 + a.size_nm, y0 + a.size_nm), a.shrink)
+            t = torch.from_numpy(t)  # one pixel = `shrink` layout nm = 1 wafer nm at the card pixel
+            out.append(euv_clips.Clip(f"gds_{x0:g}_{y0:g}", t, auto_gauges(t, margin=a.margin), {"shrink": a.shrink}))
+    return out
+
+
+def _clip_args(p):
+    p.add_argument("--gauges", choices=["auto", "hand"], default="auto",
+                   help="auto: full-coverage gauges from the target (bench/gauges.py); hand: the clip's v0 gauges")
+    p.add_argument("--gds", default="", help="GDS/OASIS file: add windows cut from it as clips")
+    p.add_argument("--layer", type=int, default=11)
+    p.add_argument("--datatype", type=int, default=0)
+    p.add_argument("--windows", default="", help="x0,y0[;x0,y0...] lower-left corners in layout nm")
+    p.add_argument("--size-nm", type=float, default=640.0, help="window size in layout nm")
+    p.add_argument("--shrink", type=float, default=5.0, help="layout nm per wafer pixel (a shrink to High-NA scale)")
+    p.add_argument("--margin", type=int, default=16, help="px near the periodic wrap seam without gauges (GDS windows)")
 
 
 def _validate(litho, mask, clip, trials, seed=0):
@@ -46,8 +75,7 @@ def tierb(a):
                "stochastic": Knobs(iters=a.iters, w_mrc=a.w_mrc, lambda_pfail=a.lam)}
     if a.smo:
         configs["stochastic_smo"] = dc.replace(configs["stochastic"], smo=True)
-    for name in a.clips.split(","):
-        clip = CLIPS[name]()
+    for clip in _clips(a):
         for cfg, knobs in configs.items():
             set_determinism(knobs.seed)
             r = optimize(clip.target, card, knobs, clip.gauges)
@@ -67,29 +95,29 @@ def tierb(a):
 
 
 def fronts(a):
-    """Equal-budget weight sweeps of the NILS baseline and the stochastic loss: same iters,
-    same number of points, shared w=0 endpoint (EPE-only). The headline per method is the
-    lowest dose-to-yield among manufacturable points (EPE <= budget, 0 MRC violations)."""
+    """Equal-budget weight sweeps: same iters, same grid size, shared w=0 endpoint (EPE-only).
+    The headline per method and seed is the lowest dose-to-yield among manufacturable points
+    (EPE <= budget, 0 MRC violations). Seeds only differ through --init-noise."""
     card = load_card(a.card)
-    sweeps = {"nils": ("w_nils", a.nils_grid), "stochastic": ("lambda_pfail", a.lam_grid)}
-    if a.methods:
-        sweeps = {k: v for k, v in sweeps.items() if k in a.methods.split(",")}
-    for name in a.clips.split(","):
-        clip = CLIPS[name]()
+    sweeps = {"nils": ("w_nils", a.nils_grid, {}), "stochastic": ("lambda_pfail", a.lam_grid, {}),
+              "smo": ("lambda_pfail", a.lam_grid, {"smo": True})}
+    sweeps = {k: sweeps[k] for k in a.methods.split(",")}
+    for clip in _clips(a):
         best = {}
-        for method, (knob, grid) in sweeps.items():
+        for (method, (knob, grid, extra)), seed in itertools.product(sweeps.items(), map(int, a.seeds.split(","))):
             for w, w_mrc in itertools.product(map(float, grid.split(",")), map(float, a.mrc_grid.split(","))):
-                knobs = Knobs(iters=a.iters, w_mrc=w_mrc, **{knob: w})
+                knobs = Knobs(iters=a.iters, w_mrc=w_mrc, seed=seed, init_noise=a.init_noise, **{knob: w}, **extra)
                 set_determinism(knobs.seed)
                 r = optimize(clip.target, card, knobs, clip.gauges)
                 ev = evaluate(r["mask"], clip.target, card, r["litho"], clip.gauges, epe_rule=HIGHNA,
                               yield_log10=a.yield_log10)
-                row = {"clip": clip.name, "method": method, knob: w, "w_mrc": w_mrc, "epe": ev["epe"], "pvb": ev["pvb"],
-                       "l2": ev["l2"], "mrc": ev["mrc"], "worst_log10_pfail": round(max(ev["log10_pfail"]), 2),
-                       "dose_to_yield": round(ev["dose_to_yield"], 2)}
+                row = {"clip": clip.name, "method": method, "seed": seed, knob: w, "w_mrc": w_mrc, "epe": ev["epe"],
+                       "pvb": ev["pvb"], "l2": ev["l2"], "mrc": ev["mrc"],
+                       "worst_log10_pfail": round(max(ev["log10_pfail"]), 2), "dose_to_yield": round(ev["dose_to_yield"], 2)}
                 print(json.dumps(row), flush=True)
-                if row["epe"] <= a.epe_budget and row["mrc"] == 0 and row["dose_to_yield"] < best.get(method, {}).get("dose_to_yield", 1e9):
-                    best[method] = row
+                key = f"{method}/{seed}"
+                if row["epe"] <= a.epe_budget and row["mrc"] == 0 and row["dose_to_yield"] < best.get(key, {}).get("dose_to_yield", 1e9):
+                    best[key] = row
         print(json.dumps({"clip": clip.name, "summary": best}), flush=True)
 
 
@@ -152,6 +180,7 @@ def main(argv=None):
     b.add_argument("--trials", type=int, default=0, help="MC trials for the worst gauge (0 = skip)")
     b.add_argument("--out", default="")
     b.add_argument("--smo", action="store_true", help="add a stochastic config that also learns the source")
+    _clip_args(b)
     b.add_argument("--yield-log10", type=float, default=-9.0, help="clip P_fail target for dose_to_yield")
     f = sub.add_parser("fronts")
     f.add_argument("--card", default="cards/highna_euv.yaml")
@@ -162,7 +191,10 @@ def main(argv=None):
     f.add_argument("--lam-grid", default="0,0.1,0.3,1,3")
     f.add_argument("--yield-log10", type=float, default=-9.0, help="clip P_fail target for dose_to_yield")
     f.add_argument("--epe-budget", type=int, default=0)
-    f.add_argument("--methods", default="", help="comma list to run a subset (default: all)")
+    f.add_argument("--methods", default="nils,stochastic", help="comma list of nils, stochastic, smo")
+    f.add_argument("--seeds", default="0")
+    f.add_argument("--init-noise", type=float, default=0.0, help="seeded jitter on the initial mask (0: seeds are identical)")
+    _clip_args(f)
     a_ = sub.add_parser("tiera")
     a_.add_argument("--openilt", required=True, help="path to an OpenILT checkout (kernels + ICCAD2013 glp)")
     a_.add_argument("--cases", default="1,2,3,4,5,6,7,8,9,10")
