@@ -106,7 +106,7 @@ def fronts(a):
         best = {}
         for (method, (knob, grid, extra)), seed in itertools.product(sweeps.items(), map(int, a.seeds.split(","))):
             for w, w_mrc in itertools.product(map(float, grid.split(",")), map(float, a.mrc_grid.split(","))):
-                knobs = Knobs(iters=a.iters, w_mrc=w_mrc, seed=seed, init_noise=a.init_noise, **{knob: w}, **extra)
+                knobs = Knobs(iters=a.iters, w_mrc=w_mrc, seed=seed, init_noise=a.init_noise, mrc_project=a.mrc_project, **{knob: w}, **extra)
                 set_determinism(knobs.seed)
                 r = optimize(clip.target, card, knobs, clip.gauges)
                 ev = evaluate(r["mask"], clip.target, card, r["litho"], clip.gauges, epe_rule=HIGHNA,
@@ -194,6 +194,7 @@ def main(argv=None):
     f.add_argument("--methods", default="nils,stochastic", help="comma list of nils, stochastic, smo")
     f.add_argument("--seeds", default="0")
     f.add_argument("--init-noise", type=float, default=0.0, help="seeded jitter on the initial mask (0: seeds are identical)")
+    f.add_argument("--mrc-project", action="store_true", help="snap each final mask to MRC (hard open, then close)")
     _clip_args(f)
     a_ = sub.add_parser("tiera")
     a_.add_argument("--openilt", required=True, help="path to an OpenILT checkout (kernels + ICCAD2013 glp)")
