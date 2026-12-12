@@ -20,6 +20,8 @@
     "ste_frac":     {"type": "number", "minimum": 0, "maximum": 1},
     "tail":         {"enum": ["saddlepoint", "gaussian"]},
     "socs_energy":  {"type": "number", "minimum": 0.9, "maximum": 1.0},
+    "smo":          {"type": "boolean"},
+    "pfr_min":      {"type": "number", "minimum": 0, "maximum": 1},
     "seed":         {"type": "integer", "minimum": 0}
   }
 }

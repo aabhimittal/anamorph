@@ -98,3 +98,14 @@ def test_run_record_is_content_addressed(tmp_path):
     d2 = record(tmp_path, 0, {"x": torch.ones(3), "score": 1.0}, target=clip.target, knobs={"a": 1})
     d3 = record(tmp_path, 1, {"x": torch.ones(3), "score": 1.0}, target=clip.target, knobs={"a": 1})
     assert d1 == d2 != d3 and (d1 / "manifest.json").exists()
+
+
+def test_smo_learns_the_source_within_the_fill_limit():
+    clip = line_space(24, 12, periods=2)
+    k = Knobs(iters=20, lambda_pfail=1.0, smo=True, pfr_min=0.3)
+    r = optimize(clip.target, CARD, k, clip.gauges)
+    lit = r["litho"]
+    w0 = torch.softmax(type(lit)(CARD, clip.target.shape).logits, 0)
+    assert (lit.weights() - w0).abs().sum() > 0.05
+    assert float(lit.pfr()) > 0.3 - 0.02
+    assert evaluate(r["mask"], clip.target, CARD, lit, clip.gauges)["l2"] >= 0

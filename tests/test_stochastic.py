@@ -84,3 +84,15 @@ def test_verdict_rules():
     assert verdict(1.5e-2, mc) == "pass" and verdict(3e-2, mc) == "fail"
     none = {"p": 0.0, "k": 0, "n": 10000, "ci_lo": 0.0, "ci_hi": 3.7e-4}
     assert verdict(1e-9, none) == "model-only" and verdict(1e-2, none) == "fail"
+
+
+def test_dose_to_yield_meets_target_and_matches_monte_carlo():
+    """At the solved dose the model hits the target, and an independent MC agrees (HARNESS gate)."""
+    from anamorph.resist.dose import at_dose, clip_log10_pfail, dose_to_yield
+    card, i, model = _setup(dose=10, thr=0.2)
+    g = [Gauge([(56, 20), (56, 44)], -1, "bridge")]
+    d = dose_to_yield(model, i, g, -2.0)
+    assert abs(float(clip_log10_pfail(at_dose(model, d), i, g)) + 2.0) < 1e-3
+    assert dose_to_yield(model, i, g, -3.0) > d
+    mc = mc_pfail(i.numpy(), card.replace(dose_mj_cm2=d), g[0].points, g[0].sense, trials=20000, seed=2)
+    assert verdict(1e-2, mc) == "pass", (d, mc)

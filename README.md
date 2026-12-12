@@ -32,8 +32,10 @@ loss = L2 + PVB + λ·log10(Σ_g P_fail) + MRC + binarization  (− NILS for the
 | `optics/m3d.py` | Thin mask + learnable edge-direction-resolved boundary-layer M3D operator and its fitting loop |
 | `resist/compact.py`, `resist/grf_stochastic.py` | Blur/threshold resist; per-pixel mean, gradient, variance and derivative-covariance maps |
 | `resist/rice_pfail.py` | Differentiable P_fail per gauge: Rice formula for a non-stationary process crossing a moving level, with Gaussian or saddlepoint tails |
+| `resist/dose.py` | Dose-to-yield: the dose at which the clip's union-bound P_fail meets a target |
 | `mask/` | Pixel and level-set parameterizations; differentiable and hard MRC |
 | `opt/ilt.py` | Optimizer, process window, straight-through binarized phase, `EVOLVE-BLOCK` step policy |
+| `opt/smo.py` | Source-mask optimization: Abbe sum with learnable (softmax) source weights and a pupil-fill-ratio floor |
 | `opt/metrics.py` | L2, PVBand, EPE (ICCAD-13 rule or High-NA rule), shots, ILS, MRC |
 | `fullchip/tiling.py` | Halo tiling with a half-tile-shifted healing pass |
 | `harness/` | MC stochastic checker + verdict, Abbe-vs-SOCS check, deterministic content-addressed run records |
@@ -70,6 +72,10 @@ pytest -q                                                            # ~5 min on
 
 # Tier B: EPE-only vs NILS-proxy vs stochastic-aware ILT, MC-checking the worst gauge
 python -m anamorph tierb --clips ls,t2t,via --lambda 1.0 --iters 100 --trials 20000 --out runs
+python -m anamorph tierb --clips t2t --lambda 0.3 --w-mrc 30 --smo      # + learnable source
+
+# Equal-budget fronts: NILS vs stochastic weights x MRC weights, scored by dose-to-yield
+python -m anamorph fronts --clips ls,t2t,via --mrc-grid 1,10,30          # ~1 h per clip on 2 cores
 
 # Analytic (Gaussian and saddlepoint) vs Monte-Carlo P_fail on every gauge of a clip
 python -m anamorph validate --clip ls --dose 10 --threshold 0.2 --trials 20000
@@ -125,8 +131,9 @@ them with the commands above.
    At the card dose, every P_fail lands in the MC **model-only** regime (no failures in
    20k trials). That agrees with the model but does not confirm it. The quantitative
    model-vs-MC agreement comes from the low-dose cases in `tests/test_stochastic.py`. The
-   NILS baseline (`w_nils=0.5`) barely moved away from EPE-only, so it still needs its
-   equal-budget tuning before any comparison is fair.
+   NILS baseline (`w_nils=0.5`) barely moved away from EPE-only. Finding 8 replaces this
+   table with equal-budget fronts. Note that the L/S and via stochastic rows here break MRC
+   (192 and 352 violations), so they are not manufacturable.
 
    Tier-A on all 10 ICCAD-13 cases, with the contest kernels, 4 nm optimization grid,
    80 iterations and evaluation at 1 nm: mean L2 31.8k, mean PVB 44.3k, 1–3 min per case
@@ -220,6 +227,93 @@ them with the commands above.
      `config/simpleilt512.txt`, and that file is not in the repository.
    - **MaskOpt**: there is no public data or code link, and its tables contain only
      deep-learning models.
+8. **Dose-to-yield is the figure of merit; P_fail at the card dose is not.**
+   `resist/dose.py` solves for D\*, the dose (mJ/cm²) at which the clip's union-bound
+   P_fail meets a target (`evaluate(..., yield_log10=-9)`).
+   - **Dose only moves the noise.** The aerial image is clear-field normalized and the
+     threshold is relative to it, so dose changes the photon count and nothing else.
+   - **log P_fail is affine in dose.** The compound-Poisson CGF scales as
+     K_D(θ) = D·K₁(θ/D), so the large-deviation exponent is proportional to D. On the
+     L/S target, log10 ΣP = −0.38, −1.51, −3.75, −8.23 at 10, 20, 40 and 80 mJ/cm²: a
+     slope of 0.112 decades per mJ/cm² to three digits. D\* for targets 1e-3, 1e-6 and
+     1e-9 is 33.3, 60.1 and 86.9, in equal steps of 26.8. A bracketed Illinois secant
+     solves it in about 0.2 s.
+   - **Checked against MC.** At D\* for a 1e-2 target, the sum of per-gauge MC
+     probabilities (20k trials each) is 0.0118 (L/S), 0.0092 (T2T) and 0.0092 (vias).
+     The worst gauge is within 10% of MC on all three.
+     `test_dose_to_yield_meets_target_and_matches_monte_carlo` is the gate.
+   - **Why it is better than P_fail at 40 mJ/cm².** Those values span 1e-5 to 1e-15, sit
+     partly below the 1e-12 floor, and cannot be compared across clips. D\* is one
+     number in the units that set scanner throughput.
+   - Absolute D\* is model-relative (uncalibrated resist). Only ratios mean anything.
+
+   **Tried and removed: optimizing at D\* instead of the card dose.** At 40 mJ/cm² the
+   T2T gauges fall below the 1e-12 floor and the P_fail gradient flattens. Re-solving D\*
+   every 10 iterations and evaluating the loss there avoids that. On the front (finding 9
+   protocol, λ ∈ {0, 0.01, 0.03, 0.1, 0.3}), its best manufacturable T2T point needed
+   28.9 mJ/cm², against 26.8 for the plain stochastic loss. It reached 15–21 mJ/cm² only
+   with 8–36 EPE violations. On L/S and vias it made no difference. The knob was removed.
+9. **Equal-budget fronts: the stochastic loss lowers dose-to-yield by 6–40% against a tuned
+   NILS baseline.** Run `fronts --clips ls,t2t,via --mrc-grid 1,10,30`. Each method gets
+   5 weights × 3 MRC weights = 15 points, 100 iterations each, with a shared EPE-only
+   endpoint (weight 0). The headline is the lowest D\* (target 1e-9) among
+   manufacturable points: EPE 0 and 0 MRC violations. Single seed, CPU.
+
+   | clip | EPE-only | tuned NILS | stochastic | stochastic vs NILS |
+   |---|---|---|---|---|
+   | L/S p24 | 49.6 (PVB 768) | 49.6 (any w) | **42.1** (λ 0.3, w_mrc 10; PVB 208) | −15% |
+   | T2T p24 g16 | 61.3 (w_mrc 30) | 44.6 (w 8, w_mrc 30; PVB 464) | **26.8** (λ 0.3, w_mrc 30; PVB 160) | −40% |
+   | via p32 | 34.8 | 33.7 (w 2, w_mrc 1; PVB 704) | **31.8** (λ 0.1, w_mrc 1; PVB 768) | −6% |
+
+   - **MRC is the binding constraint, not EPE.** At `w_mrc=1`, every stochastic L/S point
+     with λ > 0 and most via points with λ ≥ 0.3 break MRC. The manufacturable winners
+     need `w_mrc` 10–30 on L/S and T2T.
+   - **NILS is inert on L/S.** At all 15 settings the printed result is identical to
+     EPE-only. The NILS term raises mean ILS on the soft mask (0.160 → 0.172), but the
+     gain is grey-level and binarization removes it (finding 3).
+   - **Tuning the baseline mattered.** On T2T, tuned NILS beats EPE-only by 27%, which
+     the old fixed `w_nils=0.5` point did not show. Its front is noisy, though: on T2T,
+     w 8 gives 75.8 at `w_mrc` 10 and 44.6 at `w_mrc` 30. A single seed makes the
+     best-of-15 baseline partly luck. That favours the baseline, not the stochastic loss.
+   - **The stochastic masks buy dose with area.** L2 grows (T2T: 1032 vs 464 px; L/S: 680
+     vs 0) while EPE stays 0. The features widen inside the 3 nm EPE tolerance, which
+     raises the margin to threshold and hence D\*. A tighter EPE rule would shrink this gain.
+10. **SMO lowers dose-to-yield by 6–25%, and the gain is not just a narrower pupil.**
+    `Knobs(smo=True)` / `tierb --smo` learns softmax weights over every source point with
+    σ ≤ 0.9, starting from the card dipole, under a pupil-fill-ratio floor of 0.2.
+    - The forward model is checked against Abbe. With the off-card points switched off,
+      it equals the card's Abbe image to 2.6e-7 (`test_source_litho_equals_abbe_on_the_card_source`).
+    - Settings: 100 iterations, the best fixed-source λ and `w_mrc` per clip from finding 9,
+      single seed.
+
+    D\* (mJ/cm², target 1e-9), every entry with EPE 0:
+
+    | clip | card dipole (PFR 0.35) | best parametric dipole at PFR 0.18–0.24 | **SMO** | card + stochastic | SMO + stochastic |
+    |---|---|---|---|---|---|
+    | L/S p24 | 49.6 | 52.4 | **46.6** (−6%) | 42.1 | 39.1, MRC 280 ✗ |
+    | T2T p24 g16 | 61.3 | 49.0 (σ 0.7–0.9, 120°) | **46.1** (−25%) | 26.8 | 26.7 |
+    | via p32 | 34.8 | 39.5 | **26.4** (−24%) | 31.8 | 27.0 |
+
+    The parametric control used four variants: opening 50° or 70°, and σ_in 0.5, 0.6 or 0.7.
+    Every SMO and parametric entry passes MRC except the one marked ✗.
+    - **The control matters.** Every learned source ends at the fill floor (PFR
+      0.20–0.23), so the obvious suspicion is that SMO just narrowed the pupil. It did more
+      than that. The parametric dipoles at the same fill are worse than the card dipole on
+      L/S and vias, and SMO beats the best of them on all three clips. The gain comes from
+      re-weighting within the dipole, specific to each clip.
+    - **It is free-form only in name here.** At most 0.2% of the weight left the card
+      dipole's support. The off-card points start at logit −8 and never turned on within
+      100 iterations. That might be a real optimum or the initialization; it was not tested.
+    - **Gains don't compound with the stochastic loss.** Joint SMO + stochastic is no
+      better than either alone on T2T and vias, and on L/S it breaks MRC. Its λ and `w_mrc`
+      were tuned for a fixed source, so this is untuned, not a negative result. The best
+      manufacturable results so far are L/S 42.1 (fixed + stochastic), T2T about 26
+      (stochastic, either source) and vias 26.4 (SMO alone).
+    - **Cost.** SMO runs take 86–169 s, against 2–20 s for fixed-source SOCS runs: 10–40×
+      the wall-clock for the same iterations. That breaks HARNESS's equal-wall-clock rule,
+      so these numbers are equal-iteration comparisons.
+    - **Not modelled.** The light cost of a low-fill illuminator, and source smoothness or
+      manufacturability beyond the fill floor. The gain depends on `pfr_min=0.2`.
 
 ## Milestones (honest status)
 
