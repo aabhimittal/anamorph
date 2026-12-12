@@ -40,7 +40,7 @@ loss = L2 + PVB + λ·log10(Σ_g P_fail) + MRC + binarization  (− NILS for the
 | `fullchip/tiling.py` | Halo tiling with a half-tile-shifted healing pass |
 | `harness/` | MC stochastic checker + verdict, Abbe-vs-SOCS check, deterministic content-addressed run records |
 | `agent/` | Knob schema, EVOLVE-BLOCK diff gate, read-only path gate, random-search baseline |
-| `bench/` | EUV clip benchmark v0 (L/S, tip-to-tip, vias with gauges), ICCAD-13 `.glp` + contest-kernel adapter, LithoBench/MaskOpt `.npy/.png` loader |
+| `bench/` | EUV clip benchmark v0 (L/S, tip-to-tip, vias with gauges), automatic break/bridge/missing gauges on any raster target (`gauges.py`), ICCAD-13 `.glp` + contest-kernel adapter, LithoBench/MaskOpt `.npy/.png` loader |
 | `io/gds.py` | GDS/OASIS window rasterization in, rectangle-cover mask out (wafer or reticle coordinates) |
 
 ## Demo
@@ -74,8 +74,12 @@ pytest -q                                                            # ~5 min on
 python -m anamorph tierb --clips ls,t2t,via --lambda 1.0 --iters 100 --trials 20000 --out runs
 python -m anamorph tierb --clips t2t --lambda 0.3 --w-mrc 30 --smo      # + learnable source
 
-# Equal-budget fronts: NILS vs stochastic weights x MRC weights, scored by dose-to-yield
-python -m anamorph fronts --clips ls,t2t,via --mrc-grid 1,10,30          # ~1 h per clip on 2 cores
+# Equal-budget fronts: NILS vs stochastic vs SMO weights x MRC weights x 3 jittered seeds,
+# scored by dose-to-yield on automatic gauges (--gauges hand for the old hand gauges)
+python -m anamorph fronts --clips ls --methods nils,stochastic,smo --seeds 0,1,2 \
+    --init-noise 0.5 --mrc-grid 1,10,30                                  # ~1 h per clip, 1 thread
+# Same, on 640 nm windows of a real layout (layer 11/0, 5 nm pixels)
+python -m anamorph fronts --clips "" --gds gcd_45nm.gds --windows "7060,1635" --seeds 0,1,2 --init-noise 0.5
 
 # Analytic (Gaussian and saddlepoint) vs Monte-Carlo P_fail on every gauge of a clip
 python -m anamorph validate --clip ls --dose 10 --threshold 0.2 --trials 20000
@@ -253,8 +257,10 @@ them with the commands above.
    protocol, λ ∈ {0, 0.01, 0.03, 0.1, 0.3}), its best manufacturable T2T point needed
    28.9 mJ/cm², against 26.8 for the plain stochastic loss. It reached 15–21 mJ/cm² only
    with 8–36 EPE violations. On L/S and vias it made no difference. The knob was removed.
-9. **Equal-budget fronts: the stochastic loss lowers dose-to-yield by 6–40% against a tuned
-   NILS baseline.** Run `fronts --clips ls,t2t,via --mrc-grid 1,10,30`. Each method gets
+9. **Equal-budget fronts on hand gauges: the stochastic loss lowers dose-to-yield by 6–40%
+   against a tuned NILS baseline. Overstated: see findings 11 and 12.** These masks were
+   optimized and scored on the same partial hand gauges. Re-scored on automatic gauges, the
+   L/S winner needs 182 mJ/cm², not 42. Run `fronts --clips ls,t2t,via --mrc-grid 1,10,30`. Each method gets
    5 weights × 3 MRC weights = 15 points, 100 iterations each, with a shared EPE-only
    endpoint (weight 0). The headline is the lowest D\* (target 1e-9) among
    manufacturable points: EPE 0 and 0 MRC violations. Single seed, CPU.
@@ -278,7 +284,8 @@ them with the commands above.
    - **The stochastic masks buy dose with area.** L2 grows (T2T: 1032 vs 464 px; L/S: 680
      vs 0) while EPE stays 0. The features widen inside the 3 nm EPE tolerance, which
      raises the margin to threshold and hence D\*. A tighter EPE rule would shrink this gain.
-10. **SMO lowers dose-to-yield by 6–25%, and the gain is not just a narrower pupil.**
+10. **SMO lowers dose-to-yield by 6–25% on hand gauges, and the gain is not just a narrower
+    pupil. Only the via gain survives automatic gauges and 3 seeds (finding 12).**
     `Knobs(smo=True)` / `tierb --smo` learns softmax weights over every source point with
     σ ≤ 0.9, starting from the card dipole, under a pupil-fill-ratio floor of 0.2.
     - The forward model is checked against Abbe. With the off-card points switched off,
@@ -309,11 +316,80 @@ them with the commands above.
       were tuned for a fixed source, so this is untuned, not a negative result. The best
       manufacturable results so far are L/S 42.1 (fixed + stochastic), T2T about 26
       (stochastic, either source) and vias 26.4 (SMO alone).
-    - **Cost.** SMO runs take 86–169 s, against 2–20 s for fixed-source SOCS runs: 10–40×
-      the wall-clock for the same iterations. That breaks HARNESS's equal-wall-clock rule,
-      so these numbers are equal-iteration comparisons.
+    - **Cost.** SMO took 10–40× the wall-clock of a fixed-source run when this table was
+      made. The fields are now computed on the band-limited grid, i.e. only the
+      frequencies the pupil can pass (NA(1+σ)/λ), and then Fourier-upsampled. That is exact
+      to 1e-7 against Abbe and brings SMO to 1.1–1.5× a fixed-source run (T2T 42 vs 28 s,
+      vias 45 vs 40 s, 1 thread). The table above is still an equal-iteration comparison.
     - **Not modelled.** The light cost of a low-fill illuminator, and source smoothness or
       manufacturability beyond the fill floor. The gain depends on `pfr_min=0.2`.
+11. **Optimizing on partial gauges games them (Goodhart).** The hand gauges cover a few
+    centerlines per clip. `bench/gauges.py` places gauges automatically on any raster target:
+    - a break gauge along every printed centerline, trimmed by the line width at the ends;
+    - a bridge gauge along every space centerline;
+    - a "missing" gauge on compact printed shapes such as vias.
+    Centerlines come from a run-length medial axis, row by row and then column by column.
+    On the synthetic clips the automatic gauges contain the hand gauges (`test_auto_gauges_recover_the_hand_gauges`).
+    `tierb` and `fronts` use them by default.
+
+    D\* (mJ/cm², target 1e-9), with each finding 9 winner re-run at its own setting and
+    scored both ways:
+
+    | clip | EPE-only, auto score | stochastic on hand gauges: hand score → **auto score** | stochastic on auto gauges: auto score (hand score) |
+    |---|---|---|---|
+    | L/S p24 | 51.1 | 42.1 → **181.9** | 49.5 (43.2) |
+    | T2T p24 g16 | 63.1 | 26.8 → **89.4** | 43.9 (67.9) |
+    | via p32 | 45.2 | 31.8 → **49.6** | 33.9 (33.6) |
+
+    - **The optimizer moved the risk to unmonitored centerlines.** On L/S, the
+      hand-optimized mask's worst automatic gauge is a break at log10 P = −2.2. No hand
+      gauge sits there. Every hand-gauge result in findings 4, 9 and 10 is therefore an
+      optimistic score on a gamed metric.
+    - **Optimized on automatic gauges, the stochastic loss still helps:** −3% (L/S),
+      −31% (T2T) and −25% (vias) against EPE-only, in a single run each. Finding 12
+      checks how robust that is.
+12. **Equal-budget fronts on automatic gauges, 3 seeds: the dose gains are real, but MRC
+    decides who is manufacturable, and on most clips the stochastic and SMO masks are not.**
+    Run `fronts --methods nils,stochastic,smo --seeds 0,1,2 --init-noise 0.5 --mrc-grid 1,10,30`.
+    - Before this change, seeds were a no-op because the initialization is deterministic.
+      `Knobs.init_noise` adds seeded Gaussian jitter to the level-set initialization.
+    - Each run used 5 weights × 3 `w_mrc` × 3 seeds = 45 points per method, at 100 iterations each.
+    - `gds_7060_1635` is a 640 nm window of OpenILT's `gcd_45nm.gds` (layer 11). It has one
+      break, seven bridge and one missing gauge.
+
+    The best manufacturable D\* (EPE 0, 0 MRC violations) per seed. ✗ means no manufacturable
+    point; ᵉ means the winner is the shared EPE-only endpoint (weight 0).
+
+    | clip | NILS | stochastic | SMO (+ stochastic) | lowest D\* at EPE 0, any MRC: NILS / stoch / SMO |
+    |---|---|---|---|---|
+    | L/S p24 | 78.2, 71.2, 77.1 | ✗, ✗, **43.6** | ✗, ✗, ✗ | 45.7 / 43.0 / 40.0 |
+    | T2T p24 g16 | 54.5ᵉ, 49.4ᵉ, 55.7 | 54.5ᵉ, 49.4ᵉ, ✗ | ✗, ✗, ✗ | 47.0 / 41.2 / 38.6 |
+    | via p32 | 38.0, 38.3, 53.8 | 38.6ᵉ, 41.3ᵉ, ✗ | **28.5**, ✗, **27.3** | 35.2 / 33.7 / 25.7 |
+    | gds_7060_1635 | ✗, 69.5, 66.4 | ✗, ✗, ✗ | ✗, ✗, ✗ | 50.2 / 33.3 / 27.5 |
+
+    - **The dose gain is consistent, but it only shows when MRC is ignored.** Ignoring MRC,
+      stochastic beats NILS by 4–34% on every clip and SMO beats it by 13–45%. SMO is
+      lowest everywhere. On the real window the stochastic and SMO masks reach D\* 33 and 28,
+      against 50 for NILS, about a 2× dose cut.
+    - **They miss MRC by a handful of violations.** Outside the two clean wins, the cleanest
+      EPE-0 stochastic and SMO points break 1–3 MRC rules on L/S, T2T and vias, and 22 on the
+      window. On T2T, raising `w_mrc` from 10 to 30 cuts the count from 17 to 2 at λ 0.1,
+      but it never reaches 0. The NILS masks do reach MRC 0, at 1.3–2× the dose.
+    - **The init jitter exposes this.** With the deterministic initialization (finding 11),
+      the stochastic loss gave manufacturable masks on all three clips. With
+      `init_noise=0.5`, 8 of 9 synthetic-clip seeds have no manufacturable point with λ > 0.
+      The finding 9 and 10 headlines were single-seed points on a knife edge.
+    - **The robust win is SMO on vias:** 27.3–28.5 mJ/cm² manufacturable on 2 of 3 seeds,
+      against 38.0–38.3 for the best NILS seeds: −27%. This is the only "winner" in findings
+      9 and 10 that survives.
+    - **On the real layout, EPE bites as well.** At λ ≥ 0.3, the stochastic masks on the
+      window break 5–25 EPE rules. At λ 0.1 they break 0–4. The P_fail gradient probably
+      outweighs the EPE term at that scale (one missing and seven bridge gauges), so the
+      useful λ range is narrower on real layouts than on the synthetic clips.
+    - **The open problem is a manufacturability step that keeps the dose gain.** The
+      candidate is a post-pass that projects onto MRC (hard open/close at the MRC sizes in
+      `mask/mrc_morph.py`), followed by a few EPE-only iterations. It has not been built
+      or measured.
 
 ## Milestones (honest status)
 
@@ -324,8 +400,8 @@ them with the commands above.
 | M2 | Learned M3D vs rigorous reference; curvilinear MRC; EUV clips v0 | Operator, fitting loop, MRC and clips v0 are in. **No rigorous RCWA/FDTD reference yet**, so the M3D kernels stay at zero |
 | M3 | Multi-GPU full chip, agentic layer, paper | Tiling and healing run on a single device. The agent boundary and random-search baseline are in. **No NCCL and no LLM driver** |
 
-Not implemented: B-spline masks, a neural initializer, multigon/spline export, automatic
-gauge placement on GDS clips, and a GPU benchmark (no GPU was available during development).
+Not implemented: B-spline masks, a neural initializer, multigon/spline export, an MRC
+projection step (finding 12), and a GPU benchmark (no GPU was available during development).
 
 ## Caveats
 
