@@ -77,9 +77,9 @@ python -m anamorph tierb --clips t2t --lambda 0.3 --w-mrc 30 --smo      # + lear
 # Equal-budget fronts: NILS vs stochastic vs SMO weights x MRC weights x 3 jittered seeds,
 # scored by dose-to-yield on automatic gauges (--gauges hand for the old hand gauges)
 python -m anamorph fronts --clips ls --methods nils,stochastic,smo --seeds 0,1,2 \
-    --init-noise 0.5 --mrc-grid 1,10,30                                  # ~1 h per clip, 1 thread
+    --init-noise 0.5 --mrc-grid 1,10,30 --mrc-project                    # ~1 h per clip, 1 thread
 # Same, on 640 nm windows of a real layout (layer 11/0, 5 nm pixels)
-python -m anamorph fronts --clips "" --gds gcd_45nm.gds --windows "7060,1635" --seeds 0,1,2 --init-noise 0.5
+python -m anamorph fronts --clips "" --gds gcd_45nm.gds --windows "7060,1635" --seeds 0,1,2 --init-noise 0.5 --mrc-project
 
 # Analytic (Gaussian and saddlepoint) vs Monte-Carlo P_fail on every gauge of a clip
 python -m anamorph validate --clip ls --dose 10 --threshold 0.2 --trials 20000
@@ -386,10 +386,45 @@ them with the commands above.
       window break 5–25 EPE rules. At λ 0.1 they break 0–4. The P_fail gradient probably
       outweighs the EPE term at that scale (one missing and seven bridge gauges), so the
       useful λ range is narrower on real layouts than on the synthetic clips.
-    - **The open problem is a manufacturability step that keeps the dose gain.** The
-      candidate is a post-pass that projects onto MRC (hard open/close at the MRC sizes in
-      `mask/mrc_morph.py`), followed by a few EPE-only iterations. It has not been built
-      or measured.
+    - **The open problem was a manufacturability step that keeps the dose gain.**
+      Finding 13 solves it.
+13. **A hard MRC projection makes the dose gains manufacturable: SMO −14% to −48% and
+    stochastic −6% to −15% against NILS, with a seed spread of at most 0.5 mJ/cm² on the synthetic clips.**
+    `mask/mrc_morph.py: mrc_project` applies a hard opening at the width rule, then a hard
+    closing at the space rule, both periodic, and repeats until the mask stops changing.
+    `Knobs(mrc_project=True)` / `fronts --mrc-project` applies it to the final mask of every
+    method, NILS included, so the baseline gets the same help.
+    - Protocol: the finding 12 sweep rerun with `--mrc-project` and the same seeds.
+      The pre-projection masks reproduce the finding 12 runs (checked on one T2T point:
+      D\* 42.34, MRC 2 in both).
+
+    The best manufacturable D\* (mJ/cm², EPE 0 and 0 MRC violations) for seeds 0, 1 and 2:
+
+    | clip | NILS | stochastic | SMO (+ stochastic) | stochastic / SMO vs NILS (mean) |
+    |---|---|---|---|---|
+    | L/S p24 | 49.7, 46.0, 46.7 | 43.6, 43.8, 43.5 | **40.8, 40.7, 41.0** | −8% / −14% |
+    | T2T p24 g16 | 50.3, 49.4, 47.3 | 41.8, 41.7, 41.7 | **39.7, 39.3, 39.3** | −15% / −20% |
+    | via p32 | 35.9, 36.2, 36.0 | 33.9, 33.9, 33.9 | **26.2, 26.3, 25.8** | −6% / −28% |
+    | gds_7060_1635 | 56.5, 50.3, 55.3 | 34.1, 69.8ᵉ, 35.7 | **26.7, 29.3, 27.6** | −14%ᵉ / −48% |
+
+    ᵉ is the EPE-only endpoint. The window's stochastic mean includes that seed.
+
+    - **It is nearly free when the mask is nearly clean.** All 249 points with at most 30
+      raw violations reach MRC 0. EPE gets worse on 3 of them, all on the real window, and
+      D\* moves by a median of 0–0.8% per clip (range −3.5% to +8.1%). On the synthetic
+      clips, opening and closing only remove slivers a few pixels wide that do not print.
+    - **It is not a fix for messy masks.** With more than 30 raw violations, 41 of 291
+      points still fail MRC after four rounds. On the real window, 41 of 87 such points lose
+      EPE, because the projection removes whole features rather than moving edges. The
+      sweep still finds clean winners at `w_mrc` 10–30, so the headline is unaffected. A projection inside the loop would be the next step if that corner ever
+      runs out.
+    - **The rankings were real, and the knife edge was MRC.** With MRC handled outside the
+      gradient, the stochastic and SMO seed spread on the synthetic clips is at most
+      0.5 mJ/cm². NILS still varies by up to 3.7, against up to 16 in finding 12. The
+      order is SMO < stochastic < NILS on every clip and every seed, except one stochastic
+      seed on the window.
+    - **Not tried:** a few EPE-only iterations after the projection (the original plan).
+      The projection rarely costs EPE on the points that win, so nothing was there to recover.
 
 ## Milestones (honest status)
 
@@ -400,8 +435,7 @@ them with the commands above.
 | M2 | Learned M3D vs rigorous reference; curvilinear MRC; EUV clips v0 | Operator, fitting loop, MRC and clips v0 are in. **No rigorous RCWA/FDTD reference yet**, so the M3D kernels stay at zero |
 | M3 | Multi-GPU full chip, agentic layer, paper | Tiling and healing run on a single device. The agent boundary and random-search baseline are in. **No NCCL and no LLM driver** |
 
-Not implemented: B-spline masks, a neural initializer, multigon/spline export, an MRC
-projection step (finding 12), and a GPU benchmark (no GPU was available during development).
+Not implemented: B-spline masks, a neural initializer, multigon/spline export, and a GPU benchmark (no GPU was available during development).
 
 ## Caveats
 
