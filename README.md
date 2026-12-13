@@ -78,6 +78,8 @@ python -m anamorph tierb --clips t2t --lambda 0.3 --w-mrc 30 --smo      # + lear
 # scored by dose-to-yield on automatic gauges (--gauges hand for the old hand gauges)
 python -m anamorph fronts --clips ls --methods nils,stochastic,smo --seeds 0,1,2 \
     --init-noise 0.5 --mrc-grid 1,10,30 --mrc-project                    # ~1 h per clip, 1 thread
+# + the defocus corner in the loss, best point picked by process-window dose-to-yield
+python -m anamorph fronts --clips via --methods smo,smo_pw --seeds 0,1,2 --init-noise 0.5 --mrc-project --score pw
 # Same, on 640 nm windows of a real layout (layer 11/0, 5 nm pixels)
 python -m anamorph fronts --clips "" --gds gcd_45nm.gds --windows "7060,1635" --seeds 0,1,2 --init-noise 0.5 --mrc-project
 # Stochastic hotspot map: ILT + MRC projection per 640 nm window, printing windows ranked by
@@ -468,6 +470,46 @@ them with the commands above.
       within tolerance on the safe side, it returned the far end of the bracket instead of
       the secant point. This hit 34 of the 768 map values and none of the finding 12–13
       runs. It is fixed and has a regression test, and the 27 affected windows were rerun.
+
+15. **Training on the defocus corner lowers the process-window dose for SMO by 4–13% on
+    the synthetic clips, but costs 24% on the real window, where it breaks manufacturability.**
+    `Knobs(pw_pfail=True)` adds the log P_fail of the 20 nm defocus image to the loss,
+    combined with the best-focus term by logsumexp, a smooth max. `fronts --score pw` picks
+    each method's best point by D\*_PW. The ±20 nm images are identical to 1e-16 on the
+    thin mask, so one corner covers the window until the M3D kernels are fitted.
+    - Protocol: the finding 13 sweep (`--mrc-project`, seeds 0–2, `w_mrc` 1/10/30), with
+      two more methods, `stochastic_pw` and `smo_pw`, and scored by D\*_PW.
+
+    The mean over seeds of the best manufacturable D\*_PW (mJ/cm², EPE 0, MRC 0):
+
+    | clip | NILS | stochastic | stochastic_pw | SMO | SMO_pw | SMO_pw vs SMO | SMO_pw vs NILS |
+    |---|---|---|---|---|---|---|---|
+    | L/S p24 | 62.2 | 60.2 | 58.8 | 45.2 | **43.6** | −3.5% | −30% |
+    | T2T p24 g16 | 64.8 | 57.3 | 56.6 | 45.8 | **41.6** | −9.3% | −36% |
+    | via p32 | 50.8 | 48.1 | 46.4 | 38.8 | **33.9** | −12.7% | −33% |
+    | gds_7060_1635 | 88.1 | 73.9 | 74.9 | **51.1** | 63.5 | +24% | −28% |
+
+    - **The focus corner widens the gap to NILS.** NILS loses the most at defocus: its
+      D\*_PW / D\* has a median of 1.24–1.57. Against finding 13's best-focus gaps of
+      −14% to −28% on the synthetic clips, SMO now leads NILS by 24–29%, and SMO_pw by
+      30–36%.
+    - **What training on the corner buys is focus insensitivity.** Over the manufacturable
+      λ > 0 runs, the median D\*_PW / D\* drops:
+      - SMO: 1.11 → 1.04 (L/S), 1.17 → 1.06 (T2T), 1.62 → 1.22 (via);
+      - stochastic: 1.38 → 1.23 (L/S), 1.40 → 1.25 (T2T), 1.47 → 1.38 (via).
+
+      For the stochastic loss alone that is worth only 1–4% of D\*_PW. With a learnable
+      source it is worth 4–13%, because the source can trade some best-focus contrast for
+      depth of focus.
+    - **On the real window it backfires.** Only 1 of 36 SMO_pw λ > 0 runs is manufacturable,
+      against 7 of 36 for SMO. For seeds 0 and 2, the best SMO_pw point is λ = 0, where the
+      corner term has no effect. The extra loss term pushes the masks into shapes that the
+      projection cannot clean. That is the same knife edge as finding 12, and the projection
+      inside the loop proposed in finding 13 is the obvious next step. Treat the −28% against
+      NILS on that row as luck of the survivors: the seed spread is 35–79.
+    - **The grid edge may hide more.** On L/S and T2T, every seed's best SMO_pw point is
+      λ = 3, `w_mrc` 30, which is the corner of the grid. The synthetic clips may have more
+      to give at a larger λ. This was not tested.
 
 ## Milestones (honest status)
 
