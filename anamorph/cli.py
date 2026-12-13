@@ -130,7 +130,8 @@ def fronts(a):
 def hotspots(a):
     """Stochastic hotspot map: dose-to-yield (best focus and process window) of every window
     of a layout, on auto gauges. --iters 0 scores the drawn layout as the mask (no OPC); >0 runs
-    EPE-only ILT + MRC projection per window first. Windows step by size - 2*margin, so their
+    EPE-only ILT + MRC projection per window first. Windows with EPE > 0 are counted as
+    misprints; the ranked top list holds only windows that print. Windows step by size - 2*margin, so their
     gauge interiors tile the layout without overlap."""
     import gdstk
     from anamorph.io.gds import read_raster
@@ -159,8 +160,9 @@ def hotspots(a):
                "worst": gauges[w].kind, "worst_nm": [round(float(x0 + (px + 0.5) * a.shrink)), round(float(y0 + (py + 0.5) * a.shrink))]}
         rows.append(row)
         print(json.dumps(row), flush=True)
-    rows.sort(key=lambda r: -r["dose_to_yield_pw"])
-    print(json.dumps({"summary": {"windows": len(rows), "top": rows[:a.top]}}), flush=True)
+    # EPE > 0 is a deterministic misprint (fix it first); rank stochastic hotspots among the rest
+    ok = sorted((r for r in rows if r["epe"] == 0), key=lambda r: -r["dose_to_yield_pw"])
+    print(json.dumps({"summary": {"windows": len(rows), "misprints": len(rows) - len(ok), "top": ok[:a.top]}}), flush=True)
 
 
 def tiera(a):

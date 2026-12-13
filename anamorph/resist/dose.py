@@ -57,6 +57,6 @@ def dose_to_yield(model, aerial, gauges, log10_target: float, tail: str = "saddl
         else:
             a, fa = c, fc
             fb, last = (fb / 2 if last == 1 else fb), 1
-        if abs(fc) < 1e-4:
-            return c if fc <= 0 else b
+        if abs(fc) < 1e-4:                     # within 1e-4 decades: c is the answer on either side
+            return c
     return b

@@ -182,7 +182,9 @@ def test_hotspots_tile_a_layout_and_rank_by_process_window_dose(tmp_path, capsys
     rows, top = out[:-1], out[-1]["summary"]["top"]
     assert rows and all((r["x0"] + 80) % 480 == 0 and (r["y0"] + 80) % 480 == 0 for r in rows)
     assert all(r["dose_to_yield_pw"] >= r["dose_to_yield"] for r in rows)
-    assert [r["dose_to_yield_pw"] for r in top] == sorted((r["dose_to_yield_pw"] for r in rows), reverse=True)
+    ok = [r["dose_to_yield_pw"] for r in rows if r["epe"] == 0]
+    assert [r["dose_to_yield_pw"] for r in top] == sorted(ok, reverse=True)
+    assert out[-1]["summary"]["misprints"] == len(rows) - len(ok)
 
 
 def test_pw_pfail_adds_the_defocus_corner_to_the_loss():
