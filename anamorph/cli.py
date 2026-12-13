@@ -113,7 +113,7 @@ def _load_m3d(path):
 
 def _eval_litho(litho, m3d_eval, knobs):
     """The optimizer's forward model, or the same model (and learned source) re-imaged with M3D kernels."""
-    if m3d_eval is None or litho.m3d is not None:
+    if m3d_eval is None or litho.m3d is m3d_eval:
         return litho
     if knobs.smo:
         from anamorph.opt.smo import SourceLitho
@@ -296,7 +296,7 @@ def ninit(a):
     from anamorph.mask.neural_init import InitNet, train
     card, rng = load_card(a.card), np.random.default_rng(a.seed)
     lib = gdstk.read_oas(a.gds) if a.gds.endswith((".oas", ".oasis")) else gdstk.read_gds(a.gds)
-    (x0, y0), (x1, y1) = lib.top_level()[0].bounding_box()
+    (x0, y0), (x1, y1) = (xy * lib.unit / 1e-9 for xy in map(np.array, lib.top_level()[0].bounding_box()))
     held = [tuple(map(float, w.split(","))) for w in a.windows.split(";") if w]
     targets, masks = [], []
     while len(targets) < a.n_train:
