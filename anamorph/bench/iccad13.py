@@ -78,6 +78,9 @@ PUBLISHED_SIMPLEILT = {1: (43408, 52281, 3), 2: (35326, 41865, 2), 3: (75428, 78
                        5: (37330, 54977, 2), 6: (35711, 51036, 0), 7: (29566, 44576, 0), 8: (14327, 20727, 0),
                        9: (45347, 64063, 0), 10: (8404, 16685, 0)}
 
+# OpenILT README table, Shots column (adabox on the 512 x 512 nearest-resized mask)
+PUBLISHED_SIMPLEILT_SHOTS = {1: 723, 2: 623, 3: 873, 4: 781, 5: 604, 6: 659, 7: 555, 8: 876, 9: 617, 10: 809}
+
 # LithoBench pyilt/curvmulti.py result comment (commit 9c74e82), final "High" level: case -> (L2, PVBand, EPE)
 PUBLISHED_CURVMULTI = {1: (39112, 48831, 3), 2: (31082, 39102, 0), 3: (63569, 76183, 17), 4: (8844, 23986, 0),
                        5: (28721, 53856, 0), 6: (29981, 49084, 0), 7: (14813, 42364, 0), 8: (10937, 21210, 0),

@@ -1,7 +1,9 @@
 import dataclasses as dc
 import json
+import math
 from pathlib import Path
 
+import gdstk
 import numpy as np
 import pytest
 import torch
@@ -197,3 +199,158 @@ def test_init_noise_makes_the_seed_matter_and_stays_deterministic():
     clip = line_space(24, 12, periods=2)
     run = lambda s: optimize(clip.target, CARD, Knobs(iters=10, init_noise=0.5, seed=s), clip.gauges)["mask_soft"]
     assert torch.equal(run(1), run(1)) and not torch.equal(run(1), run(2))
+
+
+def test_fronts_auto_fidelity_climbs_the_ladder_until_the_mask_prints(monkeypatch, capsys):
+    """--l2-per-lambda auto: lambda>0 points refit with c = 0, 10, 30, ... and stop at the first EPE 0;
+    lambda=0 and NILS points fit once with w_l2 = 1."""
+    import anamorph.cli as cli
+    seen = []
+    def fake_opt(target, card, knobs, gauges):
+        seen.append(knobs.w_l2)
+        return {"mask": target, "litho": None, "w_l2": knobs.w_l2}
+    def fake_eval(mask, target, card, litho, gauges, **kw):
+        w_l2 = seen[-1]
+        return {"epe": 0 if w_l2 >= 1 + 30 * 0.3 else 2, "pvb": 0, "l2": 0, "mrc": 0, "log10_pfail": [-9.0],
+                "dose_to_yield": 1.0, "dose_to_yield_pw": 1.0}
+    monkeypatch.setattr(cli, "optimize", fake_opt)
+    monkeypatch.setattr(cli, "evaluate", fake_eval)
+    cli.main(["fronts", "--clips", "ls", "--methods", "smo_pw,nils", "--lam-grid", "0,0.3", "--nils-grid", "0",
+              "--mrc-grid", "10", "--l2-per-lambda", "auto"])
+    rows = [r for r in map(json.loads, capsys.readouterr().out.splitlines()) if "method" in r]
+    by = {(r["method"], r.get("lambda_pfail", r.get("w_nils"))): r for r in rows}
+    assert (by["smo_pw", 0.3]["fits"], by["smo_pw", 0.3]["w_l2"], by["smo_pw", 0.3]["epe"]) == (3, 1 + 30 * 0.3, 0)
+    assert (by["smo_pw", 0.0]["fits"], by["smo_pw", 0.0]["w_l2"]) == (1, 1.0)
+    assert (by["nils", 0.0]["fits"], by["nils", 0.0]["w_l2"]) == (1, 1.0)
+    assert seen == [1.0, 1.0, 1 + 10 * 0.3, 1 + 30 * 0.3, 1.0]
+
+
+def test_adabox_shots_reproduce_the_original_adaptive_boxes():
+    """Counts and RNG stream match OpenILT's adaptive-boxes (run on these masks with np.random.seed);
+    the greedy cover differs, which is why it was not comparable."""
+    from anamorph.opt.metrics import adabox_shots, shot_count
+    rng = np.random.default_rng(7)
+    ms = []
+    for _ in range(6):
+        m = np.zeros((48, 48), np.uint8)
+        for _ in range(6):
+            y, x = rng.integers(0, 40, 2)
+            h, w = rng.integers(3, 14, 2)
+            m[y:y + h, x:x + w] = 1
+        ms.append(m)
+    yy, xx = np.mgrid[:48, :48]
+    ms.append(((yy - 24) ** 2 + (xx - 20) ** 2 < 150).astype(np.uint8))
+    assert [adabox_shots(m, seed=s) for m in ms for s in (0, 1)] == [6, 6, 7, 7, 6, 6, 7, 7, 8, 8, 6, 6, 22, 23]
+    assert shot_count(ms[-1]) == 15
+    plus = np.zeros((21, 21))
+    plus[8:13, 2:19] = plus[2:19, 8:13] = 1
+    assert adabox_shots(plus) == 3
+
+
+def test_bspline_mask_has_16x_fewer_variables_and_rounds_only_corners():
+    from anamorph.mask.levelset import MaskParam
+    from anamorph.bench.euv_clips import via_array
+    ls = line_space(24, 12, periods=4).target.double()
+    p = MaskParam(ls, "bspline")
+    assert p.theta.numel() * 16 == ls.numel() and torch.equal(p.binary(), ls)   # interpolating init
+    via = via_array(32, 16).target.double()
+    b = MaskParam(via, "bspline").binary()
+    inner = torch.from_numpy(np.array(via.numpy(), bool))
+    # rounded corners only: every via keeps its 8 x 8 core, and nothing appears far from a via
+    core = -torch.nn.functional.max_pool2d(-via[None, None], 9, 1, 4)[0, 0] > 0.5   # erosion
+    near = torch.nn.functional.max_pool2d(via[None, None], 5, 1, 2)[0, 0] > 0.5
+    assert bool((b[core] == 1).all()) and bool((b[~near] == 0).all()) and not torch.equal(b, via)
+    m = p()
+    m.sum().backward()
+    assert p.theta.grad is not None and p.theta.grad.abs().sum() > 0
+
+
+def test_multigon_and_spline_export_round_trip_to_the_same_pixels(tmp_path):
+    from anamorph.io.gds import read_spline, write_spline
+    yy, xx = np.mgrid[:64, :64] + 0.5
+    m = 1 / (1 + np.exp((np.hypot(xx - 30, yy - 34) - 13.3) / 1.5))     # soft disk, touches nothing
+    m += (np.abs(xx - 56) < 4) & (yy > 40)                                 # a bar cut by the window edge
+    ref = m > 0.5
+    for fmt, ext in [("rects", ".gds"), ("multigon", ".gds"), ("multigon", ".oas")]:
+        write_mask(m, tmp_path / f"{fmt}{ext}", pixel_nm=2.0, origin_nm=(10, 20), fmt=fmt)
+        back = read_raster(str(tmp_path / f"{fmt}{ext}"), 1, 0, (10, 20, 138, 148), 2.0) > 0.5
+        assert (back != ref).sum() <= (0 if fmt == "rects" else 4), fmt
+    write_spline(m, tmp_path / "m.json", pixel_nm=2.0, origin_nm=(10, 20))
+    polys = read_spline(tmp_path / "m.json")
+    assert len(polys) == 2
+    pts = np.stack([10 + xx.ravel() * 2, 20 + yy.ravel() * 2], 1)
+    back = np.asarray(gdstk.inside(pts, polys)).reshape(64, 64)
+    assert (back != ref).sum() <= 8
+
+
+def test_m3d_adds_the_minus_focus_corner_and_the_window_takes_the_worst():
+    from anamorph.opt.ilt import Litho, focus_corners
+    from anamorph.optics.m3d import BoundaryLayerM3D
+    clip = line_space(24, 12, periods=4)
+    m = clip.target.double()
+    thin = Litho(CARD, m.shape)
+    i_min = thin.aerials(m)[2]
+    assert len(focus_corners(thin, m, i_min, CARD)) == 1
+    zero = Litho(CARD, m.shape, m3d=BoundaryLayerM3D().double())      # zero kernels: still symmetric
+    pos, neg = focus_corners(zero, m, zero.aerials(m)[2], CARD)
+    assert torch.allclose(pos, neg, atol=1e-6)
+    k = BoundaryLayerM3D().double()
+    with torch.no_grad():
+        k.kernel.normal_(0, 0.05)
+    lit = Litho(CARD, m.shape, m3d=k)
+    pos, neg = focus_corners(lit, m, lit.aerials(m)[2], CARD)
+    assert (pos - neg).abs().max() > 1e-3
+    ev = evaluate(m, clip.target, CARD, lit, clip.gauges, yield_log10=-6)
+    from anamorph.resist.dose import dose_to_yield
+    worst = max(dose_to_yield(lit.resist, i, clip.gauges, -6, "saddlepoint") for i in (lit.aerials(m)[0], pos, neg))
+    assert ev["dose_to_yield_pw"] == pytest.approx(worst, rel=1e-3)
+
+
+def _tiled_rank(rank, world, port, t, q):
+    import torch.distributed as dist
+    dist.init_process_group("gloo", init_method=f"tcp://127.0.0.1:{port}", rank=rank, world_size=world)
+    q.put((rank, run_tiled(t, lambda w, init: (w + 0.5 * init + w.sum() * 1e-3) % 1.0, tile=32, halo=8).numpy()))  # numpy: a shared-memory tensor dies with its process
+    dist.destroy_process_group()
+
+
+def test_distributed_tiling_matches_one_process():
+    import socket
+    import torch.multiprocessing as mp
+    t = torch.rand(100, 140, generator=torch.Generator().manual_seed(0)).double()
+    ref = run_tiled(t, lambda w, init: (w + 0.5 * init + w.sum() * 1e-3) % 1.0, tile=32, halo=8)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    ctx = mp.get_context("spawn")
+    q = ctx.Queue()
+    ps = [ctx.Process(target=_tiled_rank, args=(r, 3, port, t, q)) for r in range(3)]
+    for p in ps:
+        p.start()
+    outs = [q.get(timeout=120) for _ in ps]
+    for p in ps:
+        p.join()
+    assert all(np.array_equal(o, ref.numpy()) for _, o in outs)
+
+
+def test_llm_driver_validates_proposals_and_stops_at_the_token_budget():
+    from types import SimpleNamespace as NS
+    from anamorph.agent.llm import llm_search
+    props = iter([{"lambda_pfail": 0.3, "w_mrc": 10.0}, {"lambda_pfail": -1.0, "w_mrc": 10.0},   # 2nd: below schema min
+                  {"lambda_pfail": 1.0, "w_mrc": 30.0}] + [{"lambda_pfail": 2.0, "w_mrc": 1.0}] * 10)
+    seen = []
+
+    class Msgs:
+        def create(self, **kw):
+            seen.append(kw)
+            text = json.dumps({"reason": "r", "knobs": next(props)})
+            return NS(content=[NS(type="text", text=text)], stop_reason="end_turn",
+                      usage=NS(input_tokens=900, output_tokens=100))
+
+    best, trials, spend = llm_search(lambda k: abs(k.lambda_pfail - 1) + k.w_mrc / 100, {"lambda_pfail": (0, 3), "w_mrc": (1, 100)},
+                                     budget_s=60, task="t", fixed={"iters": 5}, client=NS(beta=NS(messages=Msgs())),
+                                     max_tokens_total=4000)
+    assert spend["calls"] == 4 and spend["stop"] == "token_budget" and spend["usd"] == pytest.approx(4 * (900 * 4 + 100 * 20) / 1e6)
+    assert trials[1][0] == math.inf and trials[1][2].startswith("rejected")
+    assert best[1] == {"lambda_pfail": 1.0, "w_mrc": 30.0, "iters": 5}
+    assert "rejected" in seen[2]["messages"][0]["content"]                     # the model sees why
+    assert seen[0]["output_config"]["format"]["schema"]["properties"]["knobs"]["required"] == ["lambda_pfail", "w_mrc"]
