@@ -206,7 +206,7 @@ def test_fronts_auto_fidelity_climbs_the_ladder_until_the_mask_prints(monkeypatc
     lambda=0 and NILS points fit once with w_l2 = 1."""
     import anamorph.cli as cli
     seen = []
-    def fake_opt(target, card, knobs, gauges):
+    def fake_opt(target, card, knobs, gauges, **kw):
         seen.append(knobs.w_l2)
         return {"mask": target, "litho": None, "w_l2": knobs.w_l2}
     def fake_eval(mask, target, card, litho, gauges, **kw):
