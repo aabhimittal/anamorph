@@ -1,4 +1,5 @@
 import dataclasses as dc
+import json
 from pathlib import Path
 
 import numpy as np
@@ -166,6 +167,28 @@ def test_auto_gauges_on_a_gds_window(tmp_path):
     brk = next(x for x in g if x.kind == "break")
     assert brk.points[0][0] == 25.5 and brk.points[0][1] >= 16 + 12   # line center, trimmed
     assert all(16 <= p <= 111 for x in g for q in x.points for p in q)
+
+
+def test_hotspots_tile_a_layout_and_rank_by_process_window_dose(tmp_path, capsys):
+    """Window interiors start on the bbox grid, D*_PW >= D* everywhere, the summary is ranked."""
+    import gdstk
+    from anamorph.cli import main
+    lib = gdstk.Library(unit=1e-9, precision=1e-12)
+    c = lib.new_cell("TOP")
+    c.add(gdstk.rectangle((100, 50), (160, 590), layer=11), gdstk.rectangle((240, 250), (320, 330), layer=11))
+    lib.write_gds(tmp_path / "w.gds")
+    main(["hotspots", "--gds", str(tmp_path / "w.gds"), "--bbox", "0,0,960,640", "--top", "9"])
+    out = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
+    rows, top = out[:-1], out[-1]["summary"]["top"]
+    assert rows and all((r["x0"] + 80) % 480 == 0 and (r["y0"] + 80) % 480 == 0 for r in rows)
+    assert all(r["dose_to_yield_pw"] >= r["dose_to_yield"] for r in rows)
+    assert [r["dose_to_yield_pw"] for r in top] == sorted((r["dose_to_yield_pw"] for r in rows), reverse=True)
+
+
+def test_pw_pfail_adds_the_defocus_corner_to_the_loss():
+    clip = line_space(24, 12, periods=2)
+    h = lambda pw: optimize(clip.target, CARD, Knobs(iters=2, lambda_pfail=1.0, pw_pfail=pw), clip.gauges)["history"][0]
+    assert h(True)["log10_pfail"] > h(False)["log10_pfail"]   # same mask at it 0: max over corners >= nominal
 
 
 def test_init_noise_makes_the_seed_matter_and_stays_deterministic():

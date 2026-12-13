@@ -18,6 +18,8 @@ def read_raster(path: str, layer: int, datatype: int, bbox_nm, pixel_nm: float, 
     to_nm = lib.unit / 1e-9
     polys = [p.points * to_nm for p in top.get_polygons(layer=layer, datatype=datatype)]
     x0, y0, x1, y1 = bbox_nm
+    # inside() costs points x polygons: keep only polygons whose bbox meets the window
+    polys = [p for p in polys if p[:, 0].max() > x0 and p[:, 0].min() < x1 and p[:, 1].max() > y0 and p[:, 1].min() < y1]
     xs = x0 + (np.arange(int(round((x1 - x0) / pixel_nm))) + 0.5) * pixel_nm
     ys = y0 + (np.arange(int(round((y1 - y0) / pixel_nm))) + 0.5) * pixel_nm
     gx, gy = np.meshgrid(xs, ys)

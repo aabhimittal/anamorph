@@ -94,5 +94,6 @@ def test_dose_to_yield_meets_target_and_matches_monte_carlo():
     d = dose_to_yield(model, i, g, -2.0)
     assert abs(float(clip_log10_pfail(at_dose(model, d), i, g)) + 2.0) < 1e-3
     assert dose_to_yield(model, i, g, -3.0) > d
+    assert dose_to_yield(model, i, [Gauge(g[0].points, +1, "break")], -2.0) == math.inf   # dark: never prints
     mc = mc_pfail(i.numpy(), card.replace(dose_mj_cm2=d), g[0].points, g[0].sense, trials=20000, seed=2)
     assert verdict(1e-2, mc) == "pass", (d, mc)

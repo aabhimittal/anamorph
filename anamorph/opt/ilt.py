@@ -55,6 +55,7 @@ class Knobs:
     pfr_min: float = 0.2           # SMO: minimum pupil-fill ratio
     init_noise: float = 0.0        # seeded Gaussian jitter on the initial mask parameters (the only use of seed)
     mrc_project: bool = False      # snap the final binary mask to MRC (hard open, then close)
+    pw_pfail: bool = False         # P_fail loss over best focus and the pw_focus_nm corner (smooth max)
     seed: int = 0
 
 
@@ -72,6 +73,13 @@ def step_policy(it: int, knobs: Knobs) -> tuple[float, bool, bool]:
     reinit = knobs.reinit_every > 0 and it > 0 and it % knobs.reinit_every == 0
     return lr, reinit, hard
 # EVOLVE-BLOCK-END
+
+
+def defocus(i_min, card):
+    """The pw_focus_nm image at nominal dose, from aerials()' (defocus, -pw_dose) corner.
+    shortcut: +-focus give the same image to 1e-16 on the thin mask, so one corner covers the
+    window; add the -focus corner once M3D kernels (which break the symmetry) are non-zero."""
+    return i_min / (1 - card.pw_dose)
 
 
 class Litho:
@@ -128,7 +136,8 @@ def optimize(target: torch.Tensor, card: Card, knobs: Knobs = Knobs(), gauges: l
                  "pvb": (((z[1] - target) ** 2).sum() + ((z[2] - target) ** 2).sum()) / area}
         loss = knobs.w_l2 * terms["l2"] + knobs.w_pvb * terms["pvb"]
         if knobs.lambda_pfail > 0 and gauges:
-            lp = log_pfail(litho.resist, i_nom, gauges, knobs.tail)
+            aer = [i_nom, defocus(i_min, card)] if knobs.pw_pfail else [i_nom]
+            lp = torch.cat([log_pfail(litho.resist, i, gauges, knobs.tail) for i in aer])
             lp = torch.cat([lp, lp.new_tensor([math.log(knobs.pfail_floor)])])
             terms["log10_pfail"] = torch.logsumexp(lp, 0) / math.log(10)
             loss = loss + knobs.lambda_pfail * terms["log10_pfail"]
@@ -185,4 +194,7 @@ def evaluate(mask: torch.Tensor, target: torch.Tensor, card: Card, litho: Litho 
         out["log10_pfail"] = lp.tolist()
         if yield_log10 is not None:
             out["dose_to_yield"] = dose_to_yield(litho.resist, i_nom, gauges, yield_log10, tail)
+            # every focus in the window must meet the target on its own: the worst corner sets the dose
+            out["dose_to_yield_pw"] = max(out["dose_to_yield"], dose_to_yield(
+                litho.resist, defocus(i_min, card), gauges, yield_log10, tail, d0=out["dose_to_yield"]))
     return out
