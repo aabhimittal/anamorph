@@ -2,6 +2,7 @@
 
   python -m anamorph tierb --clips ls,t2t,via --lambda 1.0 --iters 100 [--smo]
   python -m anamorph fronts --clips ls,t2t,via --mrc-grid 1,10,30
+  python -m anamorph hotspots --gds chip.gds --layer 11 [--bbox x0,y0,x1,y1] [--iters 0]
   python -m anamorph tiera --openilt path/to/OpenILT --cases 1,2,3
   python -m anamorph tiera --openilt path/to/OpenILT --protocol simpleilt --gradient openilt
   python -m anamorph tiera --openilt path/to/lithobench --protocol curvmulti --gradient openilt-exact
@@ -14,6 +15,7 @@ import itertools
 import dataclasses as dc
 import json
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 
@@ -100,7 +102,10 @@ def fronts(a):
     (EPE <= budget, 0 MRC violations). Seeds only differ through --init-noise."""
     card = load_card(a.card)
     sweeps = {"nils": ("w_nils", a.nils_grid, {}), "stochastic": ("lambda_pfail", a.lam_grid, {}),
-              "smo": ("lambda_pfail", a.lam_grid, {"smo": True})}
+              "smo": ("lambda_pfail", a.lam_grid, {"smo": True}),
+              "stochastic_pw": ("lambda_pfail", a.lam_grid, {"pw_pfail": True}),
+              "smo_pw": ("lambda_pfail", a.lam_grid, {"smo": True, "pw_pfail": True})}
+    score = "dose_to_yield_pw" if a.score == "pw" else "dose_to_yield"
     sweeps = {k: sweeps[k] for k in a.methods.split(",")}
     for clip in _clips(a):
         best = {}
@@ -113,12 +118,51 @@ def fronts(a):
                               yield_log10=a.yield_log10)
                 row = {"clip": clip.name, "method": method, "seed": seed, knob: w, "w_mrc": w_mrc, "epe": ev["epe"],
                        "pvb": ev["pvb"], "l2": ev["l2"], "mrc": ev["mrc"],
-                       "worst_log10_pfail": round(max(ev["log10_pfail"]), 2), "dose_to_yield": round(ev["dose_to_yield"], 2)}
+                       "worst_log10_pfail": round(max(ev["log10_pfail"]), 2), "dose_to_yield": round(ev["dose_to_yield"], 2),
+                       "dose_to_yield_pw": round(ev["dose_to_yield_pw"], 2)}
                 print(json.dumps(row), flush=True)
                 key = f"{method}/{seed}"
-                if row["epe"] <= a.epe_budget and row["mrc"] == 0 and row["dose_to_yield"] < best.get(key, {}).get("dose_to_yield", 1e9):
+                if row["epe"] <= a.epe_budget and row["mrc"] == 0 and row[score] < best.get(key, {}).get(score, 1e9):
                     best[key] = row
         print(json.dumps({"clip": clip.name, "summary": best}), flush=True)
+
+
+def hotspots(a):
+    """Stochastic hotspot map: dose-to-yield (best focus and process window) of every window
+    of a layout, on auto gauges. --iters 0 scores the drawn layout as the mask (no OPC); >0 runs
+    EPE-only ILT + MRC projection per window first. Windows with EPE > 0 are counted as
+    misprints; the ranked top list holds only windows that print. Windows step by size - 2*margin, so their
+    gauge interiors tile the layout without overlap."""
+    import gdstk
+    from anamorph.io.gds import read_raster
+    card = load_card(a.card)
+    lib = gdstk.read_gds(a.gds)
+    (bx0, by0), (bx1, by1) = (xy * lib.unit / 1e-9 for xy in map(np.array, lib.top_level()[0].bounding_box()))
+    if a.bbox:
+        bx0, by0, bx1, by1 = map(float, a.bbox.split(","))
+    step = a.size_nm - 2 * a.margin * a.shrink
+    litho, rows = None, []
+    m = a.margin * a.shrink   # windows are placed so their gauge interiors start on the bbox grid
+    for y0, x0 in itertools.product(np.arange(by0, by1, step) - m, np.arange(bx0, bx1, step) - m):
+        t = torch.from_numpy(read_raster(a.gds, a.layer, a.datatype, (x0, y0, x0 + a.size_nm, y0 + a.size_nm), a.shrink))
+        gauges = auto_gauges(t, margin=a.margin)
+        if not gauges:
+            continue
+        litho = litho or Litho(card, t.shape)
+        mask = t
+        if a.iters:
+            mask = optimize(t, card, Knobs(iters=a.iters, w_mrc=10, mrc_project=True), gauges, litho=litho)["mask"]
+        ev = evaluate(mask, t, card, litho, gauges, epe_rule=HIGHNA, yield_log10=a.yield_log10)
+        w = max(range(len(gauges)), key=lambda i: ev["log10_pfail"][i])
+        px, py = np.mean(gauges[w].points, 0)
+        row = {"x0": round(float(x0), 1), "y0": round(float(y0), 1), "gauges": len(gauges), "epe": ev["epe"],
+               "dose_to_yield": round(ev["dose_to_yield"], 2), "dose_to_yield_pw": round(ev["dose_to_yield_pw"], 2),
+               "worst": gauges[w].kind, "worst_nm": [round(float(x0 + (px + 0.5) * a.shrink)), round(float(y0 + (py + 0.5) * a.shrink))]}
+        rows.append(row)
+        print(json.dumps(row), flush=True)
+    # EPE > 0 is a deterministic misprint (fix it first); rank stochastic hotspots among the rest
+    ok = sorted((r for r in rows if r["epe"] == 0), key=lambda r: -r["dose_to_yield_pw"])
+    print(json.dumps({"summary": {"windows": len(rows), "misprints": len(rows) - len(ok), "top": ok[:a.top]}}), flush=True)
 
 
 def tiera(a):
@@ -191,11 +235,20 @@ def main(argv=None):
     f.add_argument("--lam-grid", default="0,0.1,0.3,1,3")
     f.add_argument("--yield-log10", type=float, default=-9.0, help="clip P_fail target for dose_to_yield")
     f.add_argument("--epe-budget", type=int, default=0)
-    f.add_argument("--methods", default="nils,stochastic", help="comma list of nils, stochastic, smo")
+    f.add_argument("--methods", default="nils,stochastic", help="comma list of nils, stochastic, smo, stochastic_pw, smo_pw")
     f.add_argument("--seeds", default="0")
     f.add_argument("--init-noise", type=float, default=0.0, help="seeded jitter on the initial mask (0: seeds are identical)")
     f.add_argument("--mrc-project", action="store_true", help="snap each final mask to MRC (hard open, then close)")
+    f.add_argument("--score", choices=["nominal", "pw"], default="nominal",
+                   help="headline D*: best focus, or the worst focus corner of the process window")
     _clip_args(f)
+    h = sub.add_parser("hotspots")
+    h.add_argument("--card", default="cards/highna_euv.yaml")
+    h.add_argument("--bbox", default="", help="x0,y0,x1,y1 layout nm (default: the top cell's bbox)")
+    h.add_argument("--iters", type=int, default=0, help="0: score the drawn layout; >0: EPE-only ILT per window")
+    h.add_argument("--top", type=int, default=20)
+    h.add_argument("--yield-log10", type=float, default=-9.0)
+    _clip_args(h)
     a_ = sub.add_parser("tiera")
     a_.add_argument("--openilt", required=True, help="path to an OpenILT checkout (kernels + ICCAD2013 glp)")
     a_.add_argument("--cases", default="1,2,3,4,5,6,7,8,9,10")
@@ -211,7 +264,7 @@ def main(argv=None):
     v.add_argument("--threshold", type=float)
     v.add_argument("--trials", type=int, default=20000)
     a = p.parse_args(argv)
-    {"tierb": tierb, "fronts": fronts, "tiera": tiera, "validate": validate}[a.cmd](a)
+    {"tierb": tierb, "fronts": fronts, "hotspots": hotspots, "tiera": tiera, "validate": validate}[a.cmd](a)
 
 
 if __name__ == "__main__":

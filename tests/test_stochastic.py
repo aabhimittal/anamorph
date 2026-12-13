@@ -86,6 +86,19 @@ def test_verdict_rules():
     assert verdict(1e-9, none) == "model-only" and verdict(1e-2, none) == "fail"
 
 
+def test_dose_to_yield_returns_the_secant_point_not_the_bracket_end(monkeypatch):
+    """Regression: a secant step landing within tolerance just above the target returned the far
+    bracket end (40 * 2^k). Curve traced from a near-misprint window of gcd_45nm."""
+    import numpy as np
+    import anamorph.resist.dose as D
+    xs = [40, 81920, 163840, 270760.6, 327680]
+    ys = [-0.28, -2.8259, -5.5042, -8.99995, -10.861]   # the secant from [163840, 327680] lands on x[3]
+    monkeypatch.setattr(D, "clip_log10_pfail", lambda m, a, g, t="saddlepoint": float(np.interp(m.card.resist.dose_mj_cm2, xs, ys)))
+    model = type("M", (), {})()
+    model.card = Card(source=Source(), resist=Resist(dose_mj_cm2=40.0))
+    assert abs(D.dose_to_yield(model, None, None, -9.0) - 270760.6) < 1
+
+
 def test_dose_to_yield_meets_target_and_matches_monte_carlo():
     """At the solved dose the model hits the target, and an independent MC agrees (HARNESS gate)."""
     from anamorph.resist.dose import at_dose, clip_log10_pfail, dose_to_yield
@@ -94,5 +107,6 @@ def test_dose_to_yield_meets_target_and_matches_monte_carlo():
     d = dose_to_yield(model, i, g, -2.0)
     assert abs(float(clip_log10_pfail(at_dose(model, d), i, g)) + 2.0) < 1e-3
     assert dose_to_yield(model, i, g, -3.0) > d
+    assert dose_to_yield(model, i, [Gauge(g[0].points, +1, "break")], -2.0) == math.inf   # dark: never prints
     mc = mc_pfail(i.numpy(), card.replace(dose_mj_cm2=d), g[0].points, g[0].sense, trials=20000, seed=2)
     assert verdict(1e-2, mc) == "pass", (d, mc)

@@ -43,7 +43,9 @@ def dose_to_yield(model, aerial, gauges, log10_target: float, tail: str = "saddl
             hi = (d, fd)
         else:
             lo = (d, fd)
-        if n > max_evals or d < 1e-3 or d > 1e6:
+        if hi is None and d > 1e6:
+            return math.inf                    # a deterministic misprint: no dose meets the target
+        if n > max_evals or d < 1e-3:
             raise ValueError("dose_to_yield: target not bracketed")
     (a, fa), (b, fb), last = lo, hi, 0     # fa > 0 >= fb
     while b - a > rtol * b and n < max_evals:  # Illinois regula falsi
@@ -55,6 +57,6 @@ def dose_to_yield(model, aerial, gauges, log10_target: float, tail: str = "saddl
         else:
             a, fa = c, fc
             fb, last = (fb / 2 if last == 1 else fb), 1
-        if abs(fc) < 1e-4:
-            return c if fc <= 0 else b
+        if abs(fc) < 1e-4:                     # within 1e-4 decades: c is the answer on either side
+            return c
     return b
