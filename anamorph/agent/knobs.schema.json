@@ -24,6 +24,7 @@
     "pfr_min":      {"type": "number", "minimum": 0, "maximum": 1},
     "init_noise":   {"type": "number", "minimum": 0, "maximum": 10},
     "mrc_project":  {"type": "boolean"},
+    "mrc_ste":      {"type": "boolean"},
     "pw_pfail":     {"type": "boolean"},
     "seed":         {"type": "integer", "minimum": 0}
   }

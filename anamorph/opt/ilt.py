@@ -56,6 +56,7 @@ class Knobs:
     init_noise: float = 0.0        # seeded Gaussian jitter on the initial mask parameters (the only use of seed)
     mrc_project: bool = False      # snap the final binary mask to MRC (hard open, then close)
     pw_pfail: bool = False         # P_fail loss over best focus and the pw_focus_nm corner (smooth max)
+    mrc_ste: bool = False          # straight-through phase: forward on the MRC-projected binary mask
     seed: int = 0
 
 
@@ -128,8 +129,13 @@ def optimize(target: torch.Tensor, card: Card, knobs: Knobs = Knobs(), gauges: l
             g["lr"] = lr
         opt.zero_grad()
         m_soft = param()
-        # straight-through: forward on the binary mask, gradient through the soft one
-        m = (m_soft > 0.5).to(m_soft.dtype) + m_soft - m_soft.detach() if hard else m_soft
+        # straight-through: forward on the binary (optionally MRC-projected) mask, gradient through the soft one
+        m = m_soft
+        if hard:
+            b = (m_soft.detach() > 0.5).to(m_soft.dtype)
+            if knobs.mrc_ste:
+                b = torch.from_numpy(mrc_project(b.numpy(), card))
+            m = b + m_soft - m_soft.detach()
         i_nom, i_max, i_min = litho.aerials(m)
         z = [litho.resist.soft_print(i) for i in (i_nom, i_max, i_min)]
         terms = {"l2": ((z[0] - target) ** 2).sum() / area,
