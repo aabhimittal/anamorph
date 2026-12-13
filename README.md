@@ -564,6 +564,47 @@ them with the commands above.
     - **Not measured:** c > 0 on the synthetic clips, where nothing failed to rescue, and on
       NILS, whose sweep has no λ. A plain higher `w_l2` without scaling was not tried either.
 
+18. **On six more real windows, finding 17's mechanism holds, but no single c works
+    everywhere.** SMO_pw wins on 3 of the 5 informative windows, plain SMO rescues the
+    worst hotspot, and NILS is the only method that prints one window.
+    - Protocol: six EPE-0 windows from the finding 14 map, at the p10/p30/p50/p70/p90
+      D\*_PW percentiles plus the worst finite one. Seed 0, λ 0/0.1/0.3/1, `w_mrc` 10/30,
+      `--mrc-project`, scored by D\*_PW. NILS, SMO and SMO_pw at c = 30, and SMO_pw at
+      c = 0. On the three windows SMO_pw lost, SMO_pw was rerun at c = 100.
+
+    Best manufacturable D\*_PW (mJ/cm²):
+
+    | window (map pct.) | NILS | SMO c30 | SMO_pw c0 | SMO_pw c30 | SMO_pw c100 |
+    |---|---|---|---|---|---|
+    | 16100,4915 (p10, 1 gauge) | 6.3 | 6.3 | 6.4 | 6.3 | — |
+    | 7940,2515 (p30) | 59.8 | 38.8 | 79.0 | **25.5** | — |
+    | 9860,6355 (p50) | 82.9 | 44.6 | **30.9** | 31.4 | — |
+    | 13700,10675 (p70) | 90.9 | 52.2 | 117.5ᵒ | 117.5ᵒ | **31.0** |
+    | 9860,10195 (p90) | **679** | 10283ᵒ | 10283ᵒ | 10283ᵒ | none |
+    | 8900,7795 (worst) | 72675 | **52.5** | 34866ᵒ | 34866ᵒ | none |
+
+    ᵒ: only the λ = 0 endpoint was manufacturable. "none" means no λ > 0 run was clean, so the
+    λ = 0 endpoint applies.
+
+    - **The mechanism generalizes.** On every window, SMO_pw at λ > 0 reaches a D\*_PW of
+      25–40 mJ/cm², and what separates a win from a loss is an EPE of 1–3. A larger c always
+      lowers that EPE: on p70, the median EPE is 8 at c = 0, 2 at c = 30 and 0 at c = 100.
+    - **The right c depends on the window.**
+      - c = 30 is enough on p30 (it rescues 1 → 5 of 8 runs).
+      - p50 does not need it.
+      - p70 needs c = 100 to win: −41% against SMO and −66% against NILS.
+      - On the worst hotspot, c = 100 turns the EPE misses into MRC misses (EPE 0 but MRC
+        1–6 on all six runs). Fidelity then fights the mask rules, as the probe in finding
+        17 predicted.
+    - **SMO rescues the worst hotspot.** At c = 30, plain SMO takes it from 72675 (NILS) to
+      52.5 mJ/cm². The map's least printable printing window becomes an ordinary one.
+    - **One window is beyond SMO here.** On p90, every SMO λ > 0 run, with or without
+      focus, keeps EPE ≥ 2 whatever c is, while SMO at λ = 0 prints. So the P_fail-driven
+      source change breaks a feature there, and fidelity weight cannot undo it.
+    - **Fairness:** SMO_pw had up to three values of c and SMO only one, and each window
+      has a single seed. A per-window c, for example raising `w_l2` until EPE reaches 0,
+      would replace the hand-picked constant. That was not built.
+
 ## Milestones (honest status)
 
 | | Scope | Status |
