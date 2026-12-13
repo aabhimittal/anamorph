@@ -421,8 +421,7 @@ them with the commands above.
     - **It is not a fix for messy masks.** With more than 30 raw violations, 41 of 291
       points still fail MRC after four rounds. On the real window, 41 of 87 such points lose
       EPE, because the projection removes whole features rather than moving edges. The
-      sweep still finds clean winners at `w_mrc` 10–30, so the headline is unaffected. A projection inside the loop would be the next step if that corner ever
-      runs out.
+      sweep still finds clean winners at `w_mrc` 10–30, so the headline is unaffected. A projection inside the loop was tried later and made that corner worse (finding 16).
     - **The rankings were real, and the knife edge was MRC.** With MRC handled outside the
       gradient, the stochastic and SMO seed spread on the synthetic clips is at most
       0.5 mJ/cm². NILS still varies by up to 3.7, against up to 16 in finding 12. The
@@ -503,13 +502,39 @@ them with the commands above.
       depth of focus.
     - **On the real window it backfires.** Only 1 of 36 SMO_pw λ > 0 runs is manufacturable,
       against 7 of 36 for SMO. For seeds 0 and 2, the best SMO_pw point is λ = 0, where the
-      corner term has no effect. The extra loss term pushes the masks into shapes that the
-      projection cannot clean. That is the same knife edge as finding 12, and the projection
-      inside the loop proposed in finding 13 is the obvious next step. Treat the −28% against
-      NILS on that row as luck of the survivors: the seed spread is 35–79.
-    - **The grid edge may hide more.** On L/S and T2T, every seed's best SMO_pw point is
-      λ = 3, `w_mrc` 30, which is the corner of the grid. The synthetic clips may have more
-      to give at a larger λ. This was not tested.
+      corner term has no effect. The failing runs miss on edge placement first: their median
+      EPE is 12, and it grows with λ. 17 of the 36 also keep MRC violations after the
+      projection. The EPE is there before any projection: on seed 0 at λ 0.3, `w_mrc` 10,
+      it is 7 both with and without the projection. So the corner term outpulls fidelity on
+      this window. MRC is not the cause, and an in-loop projection does not help
+      (finding 16). Treat the −28% against NILS on that row as luck of the survivors: the
+      seed spread is 35–79.
+    - **The grid edge hid a little more:** see finding 16.
+
+16. **Two follow-ups to finding 15: a larger λ buys SMO_pw another 4–5%, and an in-loop MRC
+    projection makes the real window worse, so it was removed.**
+    - **Extended grid.** The protocol is finding 15's, with SMO and SMO_pw only, λ 3/10/30,
+      and `w_mrc` 30/100.
+      - On L/S, T2T and via, the best SMO_pw D\*_PW (mean over seeds) drops from 43.6, 41.6
+        and 33.9 to 41.7, 39.8 and 32.3 mJ/cm², that is −4.3%, −4.3% and −4.7%. All 54
+        points are manufacturable.
+      - The winners are λ 10 with `w_mrc` 100 on L/S and T2T, and λ 3 with `w_mrc` 100 on
+        via. λ 30 never wins.
+      - Plain SMO gains nothing (≤ 0.1%): its optimum was inside the old grid.
+      - Against NILS, SMO_pw is now −33% (L/S), −39% (T2T) and −36% (via).
+      - `w_mrc` 100 is the new grid edge, and the gain is shrinking. The sweep stops here.
+    - **In-loop projection, measured and removed.** The tested variant ran the straight-through
+      forward pass on the MRC-projected binary mask, so the loss scored the snapped mask while
+      the gradient still went to the soft mask. On the real window's SMO_pw λ > 0 grid
+      (36 runs), it scored worse on every count than the post-projection:
+      - manufacturable runs: 0 against 1;
+      - median EPE: 14 against 12;
+      - runs with MRC violations left: 23 against 17.
+
+      The likely mechanism: the straight-through gradient keeps feeding pixels that the
+      projection erases on every step, so the edges churn instead of settling. Since the
+      failures come from EPE (finding 15), not MRC, the next lever there is fidelity, for
+      example raising `w_l2` together with λ. That was not tried.
 
 ## Milestones (honest status)
 
