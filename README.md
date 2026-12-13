@@ -587,7 +587,7 @@ them with the commands above.
     λ = 0 endpoint applies.
 
     - **The mechanism generalizes.** On every window, SMO_pw at λ > 0 reaches a D\*_PW of
-      25–40 mJ/cm², and what separates a win from a loss is an EPE of 1–3. A larger c always
+      23–44 mJ/cm², and what separates a win from a loss is an EPE of 1–3. A larger c always
       lowers that EPE: on p70, the median EPE is 8 at c = 0, 2 at c = 30 and 0 at c = 100.
     - **The right c depends on the window.**
       - c = 30 is enough on p30 (it rescues 1 → 5 of 8 runs).
