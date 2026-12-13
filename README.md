@@ -32,9 +32,9 @@ loss = L2 + PVB + λ·log10(Σ_g P_fail) + MRC + binarization  (− NILS for the
 | `optics/m3d.py` | Thin mask + learnable edge-direction-resolved boundary-layer M3D operator and its fitting loop |
 | `resist/compact.py`, `resist/grf_stochastic.py` | Blur/threshold resist; per-pixel mean, gradient, variance and derivative-covariance maps |
 | `resist/rice_pfail.py` | Differentiable P_fail per gauge: Rice formula for a non-stationary process crossing a moving level, with Gaussian or saddlepoint tails |
-| `resist/dose.py` | Dose-to-yield: the dose at which the clip's union-bound P_fail meets a target |
+| `resist/dose.py` | Dose-to-yield: the dose at which the clip's union-bound P_fail meets a target (∞ for a deterministic misprint) |
 | `mask/` | Pixel and level-set parameterizations; differentiable and hard MRC |
-| `opt/ilt.py` | Optimizer, process window, straight-through binarized phase, `EVOLVE-BLOCK` step policy |
+| `opt/ilt.py` | Optimizer, process window (`pw_pfail` adds the defocus corner's P_fail to the loss; D\*_PW scores it), straight-through binarized phase, `EVOLVE-BLOCK` step policy |
 | `opt/smo.py` | Source-mask optimization: Abbe sum with learnable (softmax) source weights and a pupil-fill-ratio floor |
 | `opt/metrics.py` | L2, PVBand, EPE (ICCAD-13 rule or High-NA rule), shots, ILS, MRC |
 | `fullchip/tiling.py` | Halo tiling with a half-tile-shifted healing pass |
@@ -80,6 +80,9 @@ python -m anamorph fronts --clips ls --methods nils,stochastic,smo --seeds 0,1,2
     --init-noise 0.5 --mrc-grid 1,10,30 --mrc-project                    # ~1 h per clip, 1 thread
 # Same, on 640 nm windows of a real layout (layer 11/0, 5 nm pixels)
 python -m anamorph fronts --clips "" --gds gcd_45nm.gds --windows "7060,1635" --seeds 0,1,2 --init-noise 0.5 --mrc-project
+# Stochastic hotspot map: ILT + MRC projection per 640 nm window, printing windows ranked by
+# process-window dose-to-yield, misprints listed apart (~18 s/window, 1 thread)
+python -m anamorph hotspots --gds gcd_45nm.gds --bbox 7060,1635,16660,11235 --iters 100
 
 # Analytic (Gaussian and saddlepoint) vs Monte-Carlo P_fail on every gauge of a clip
 python -m anamorph validate --clip ls --dose 10 --threshold 0.2 --trials 20000
@@ -425,6 +428,46 @@ them with the commands above.
       seed on the window.
     - **Not tried:** a few EPE-only iterations after the projection (the original plan).
       The projection rarely costs EPE on the points that win, so nothing was there to recover.
+
+14. **A stochastic hotspot map of a 9.6 µm block: two thirds of the windows misprint before
+    stochastics matter, and focus raises the dose about 1.5× without reordering the map much.**
+    `hotspots` tiles a layout with 640 nm windows. The windows step 480 nm, so the gauge
+    interiors (each window minus its 16 px seam margin) tile the block with no overlap.
+    Each window gets 100 EPE-only ILT iterations with `w_mrc` 10 and the MRC projection.
+    The map then reports the window's EPE, its D\* at best focus, and D\*_PW: the larger of
+    D\* at best focus and D\* at the 20 nm defocus corner, since each focus must meet the
+    yield target on its own. Printing windows are ranked by D\*_PW.
+    - Protocol: gcd_45nm, layer 11/0, x 7060–16660 and y 1635–11235 layout nm, at shrink 5.
+      That gives lines of 12–16 nm at a pitch of about 26–32 nm, near the High-NA limit.
+      Of the 400 windows, 16 have no gauges, which leaves 384. Each window takes 15–22 s on
+      one thread, so the block takes about 30 min on 4 cores. The full chip, about 3950
+      windows and about 5 h, was not run.
+
+    | windows | count | D\* median (p25–p75) | D\*_PW median (p25–p75) | D\* / D\*_PW unreachable |
+    |---|---|---|---|---|
+    | print (EPE 0) | 130 | 54 (42–94) | 81 (68–113) | 3 / 7 |
+    | misprint (EPE > 0) | 254, of which 83 have EPE ≥ 10 | — | — | — |
+
+    - **Most of this block is a deterministic problem first.**
+      - Six sampled misprints keep the same EPE without the projection, so MRC is not the cause.
+      - At shrink 4 (larger features), 3 of the 6 print and 3 get worse.
+      - So 100 EPE-only iterations cannot print these 2D shapes at this pitch.
+      - The map lists misprints separately and gives them no dose.
+    - **Stochastic hotspots have a heavy tail.** 25 printing windows need more than twice
+      the median D\*_PW, up to 2.7×10⁵ mJ/cm², which is unprintable at a 1e-9 target.
+      The worst gauge is a bridge in 83 of the 130 windows, a break in 45, and a missing
+      feature in 2.
+    - **Focus raises the dose but barely reorders the map.**
+      - D\*_PW / D\* has a median of 1.48 (p10 1.01, p90 1.94).
+      - The best-focus and process-window rankings have a Spearman correlation of 0.96.
+      - They share 18 of their top 20 windows, but only 7 of their top 10.
+      - So a best-focus map finds the right neighbourhoods. The order of the very worst windows still needs the focus corner.
+    - **Scoring the drawn layout (`--iters 0`, the default) is useless at this shrink:**
+      every window had EPE 21–42. The default suits layouts drawn at a printable scale.
+    - **Solver bug found along the way.** When the secant step of `dose_to_yield` landed
+      within tolerance on the safe side, it returned the far end of the bracket instead of
+      the secant point. This hit 34 of the 768 map values and none of the finding 12–13
+      runs. It is fixed and has a regression test, and the 27 affected windows were rerun.
 
 ## Milestones (honest status)
 
