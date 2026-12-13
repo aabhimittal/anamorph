@@ -111,12 +111,14 @@ def fronts(a):
         best = {}
         for (method, (knob, grid, extra)), seed in itertools.product(sweeps.items(), map(int, a.seeds.split(","))):
             for w, w_mrc in itertools.product(map(float, grid.split(",")), map(float, a.mrc_grid.split(","))):
-                knobs = Knobs(iters=a.iters, w_mrc=w_mrc, seed=seed, init_noise=a.init_noise, mrc_project=a.mrc_project, **{knob: w}, **extra)
+                w_l2 = 1 + a.l2_per_lambda * w if knob == "lambda_pfail" else 1.0
+                knobs = Knobs(iters=a.iters, w_mrc=w_mrc, seed=seed, init_noise=a.init_noise, mrc_project=a.mrc_project,
+                              w_l2=w_l2, **{knob: w}, **extra)
                 set_determinism(knobs.seed)
                 r = optimize(clip.target, card, knobs, clip.gauges)
                 ev = evaluate(r["mask"], clip.target, card, r["litho"], clip.gauges, epe_rule=HIGHNA,
                               yield_log10=a.yield_log10)
-                row = {"clip": clip.name, "method": method, "seed": seed, knob: w, "w_mrc": w_mrc, "epe": ev["epe"],
+                row = {"clip": clip.name, "method": method, "seed": seed, knob: w, "w_mrc": w_mrc, "w_l2": w_l2, "epe": ev["epe"],
                        "pvb": ev["pvb"], "l2": ev["l2"], "mrc": ev["mrc"],
                        "worst_log10_pfail": round(max(ev["log10_pfail"]), 2), "dose_to_yield": round(ev["dose_to_yield"], 2),
                        "dose_to_yield_pw": round(ev["dose_to_yield_pw"], 2)}
@@ -238,6 +240,7 @@ def main(argv=None):
     f.add_argument("--methods", default="nils,stochastic", help="comma list of nils, stochastic, smo, stochastic_pw, smo_pw")
     f.add_argument("--seeds", default="0")
     f.add_argument("--init-noise", type=float, default=0.0, help="seeded jitter on the initial mask (0: seeds are identical)")
+    f.add_argument("--l2-per-lambda", type=float, default=0.0, help="w_l2 = 1 + this * lambda_pfail (fidelity that keeps up with the P_fail pull)")
     f.add_argument("--mrc-project", action="store_true", help="snap each final mask to MRC (hard open, then close)")
     f.add_argument("--score", choices=["nominal", "pw"], default="nominal",
                    help="headline D*: best focus, or the worst focus corner of the process window")

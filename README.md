@@ -80,6 +80,9 @@ python -m anamorph fronts --clips ls --methods nils,stochastic,smo --seeds 0,1,2
     --init-noise 0.5 --mrc-grid 1,10,30 --mrc-project                    # ~1 h per clip, 1 thread
 # + the defocus corner in the loss, best point picked by process-window dose-to-yield
 python -m anamorph fronts --clips via --methods smo,smo_pw --seeds 0,1,2 --init-noise 0.5 --mrc-project --score pw
+# + fidelity that scales with lambda (w_l2 = 1 + 30*lambda): fixes the real window (finding 17)
+python -m anamorph fronts --clips "" --gds gcd_45nm.gds --windows "7060,1635" --methods smo_pw --seeds 0,1,2 \
+    --init-noise 0.5 --lam-grid 0.1,0.3,1,3 --mrc-grid 1,10,30 --mrc-project --score pw --l2-per-lambda 30
 # Same, on 640 nm windows of a real layout (layer 11/0, 5 nm pixels)
 python -m anamorph fronts --clips "" --gds gcd_45nm.gds --windows "7060,1635" --seeds 0,1,2 --init-noise 0.5 --mrc-project
 # Stochastic hotspot map: ILT + MRC projection per 640 nm window, printing windows ranked by
@@ -507,7 +510,7 @@ them with the commands above.
       projection. The EPE is there before any projection: on seed 0 at λ 0.3, `w_mrc` 10,
       it is 7 both with and without the projection. So the corner term outpulls fidelity on
       this window. MRC is not the cause, and an in-loop projection does not help
-      (finding 16). Treat the −28% against NILS on that row as luck of the survivors: the
+      (finding 16); finding 17 fixes it. Treat the −28% against NILS on that row as luck of the survivors: the
       seed spread is 35–79.
     - **The grid edge hid a little more:** see finding 16.
 
@@ -534,7 +537,32 @@ them with the commands above.
       The likely mechanism: the straight-through gradient keeps feeding pixels that the
       projection erases on every step, so the edges churn instead of settling. Since the
       failures come from EPE (finding 15), not MRC, the next lever there is fidelity, for
-      example raising `w_l2` together with λ. That was not tried.
+      example raising `w_l2` together with λ (finding 17).
+
+17. **Scaling fidelity with λ fixes the real window: SMO_pw goes from +24% to −30% against
+    SMO there, and its seeds agree.**
+    `fronts --l2-per-lambda c` sets `w_l2 = 1 + c·λ` on the λ sweeps, so pattern fidelity
+    grows with the P_fail pull. The default, c = 0, leaves findings 12–16 unchanged.
+    - Protocol: the finding 15 sweep on gds_7060_1635: λ 0.1/0.3/1/3, `w_mrc` 1/10/30,
+      3 seeds, `--mrc-project`, scored by D\*_PW. The λ = 0 endpoint is shared with finding 15.
+
+    | SMO_pw, λ > 0 (36 runs) | manufacturable | median EPE | best D\*_PW, seeds 0/1/2 | mean |
+    |---|---|---|---|---|
+    | c = 0 (finding 15) | 1 | 12 | 76.5, 34.8, 79.2 | 63.5 |
+    | c = 10 | 4 | 4 | 32.8, 37.9, 33.1 | 34.6 |
+    | c = 30 | 7 | 1 | 37.2, 35.3, 31.1 | **34.5** |
+
+    - **It is a fair win.** Plain SMO at c = 30 (11 of 36 manufacturable) moves only from
+      51.1 to 49.6 mJ/cm². So on the real window, SMO_pw beats SMO by 30% and NILS by 61%,
+      with the same sign as on the synthetic clips. Finding 15's "backfire" was an
+      under-weighted fidelity term, not a limit of focus-aware training.
+    - **Small λ wins once fidelity holds.** The best points are at λ 0.1–1, and at λ 0.1 with
+      `w_mrc` 30, all 3 runs are clean at c = 30 and 2 of 3 at c = 10. With fidelity scaled, a larger λ mainly buys
+      MRC violations: stronger fidelity pulls the mask toward the target's sharp corners.
+    - **The seeds agree.** The spread of the per-seed best drops from 35–79 to 31–37.
+      With the terms balanced, the dominant term no longer leaves the result to the start.
+    - **Not measured:** c > 0 on the synthetic clips, where nothing failed to rescue, and on
+      NILS, whose sweep has no λ. A plain higher `w_l2` without scaling was not tried either.
 
 ## Milestones (honest status)
 
