@@ -649,6 +649,52 @@ them with the commands above.
     - Correction to finding 18: its "the P_fail-driven source change breaks a feature" is wrong.
       The P_fail term breaks it on either source.
 
+21. **A rigorous thick-mask reference shows the absorber phase matters more than the fitted
+    edge kernels, and it breaks the ±focus symmetry the engine used to assume.**
+    `harness/rcwa.py` is an S-matrix RCWA reference for the stack: 60 nm absorber, Ru cap,
+    40 Mo/Si pairs, and the chief ray at 5.355° in the y–z plane. It matches Parratt's
+    blank and uniform-absorber reflectance to 1e-6 and conserves energy on a lossless grating
+    to 1e-9. `anamorph m3d` fits the edge kernels to its near field on ls/t2t/via and scores
+    held-out masks by the max |ΔI| of the Abbe image at best focus.
+    - **The card's absorber is wrong in phase.** The rigorous absorber reflects |r| = 0.154 at
+      −174°, against the card's 0.15 at 0°. The 60 nm film is close to an attenuated phase shifter.
+
+    | image error (max \|ΔI\|) | ls24 | t2t24 | via32 | ls28ʰ | via36ʰ | gds 7060ʰ | gds 9860ʰ |
+    |---|---|---|---|---|---|---|---|
+    | thin mask, card absorber | 0.066 | 0.154 | 0.151 | 0.076 | 0.159 | 0.232 | 0.226 |
+    | thin mask, rigorous absorber | 0.110 | 0.129 | 0.087 | 0.097 | 0.129 | 0.132 | 0.184 |
+    | + fitted edge kernels | **0.015** | **0.025** | **0.036** | **0.033** | **0.084** | **0.093** | **0.108** |
+    | rigorous \|I(+f) − I(−f)\| | 0.006 | 0.055 | 0.039 | 0.003 | 0.057 | 0.120 | 0.080 |
+
+    ʰ held out of the fit.
+    - **The surrogate generalizes, with a gap.** On held-out masks, the kernels cut the image
+      error 1.9–2.5× against the card's thin mask and 1.4–2.9× against the rigorous-absorber
+      thin mask, to 0.03–0.11. (PR #16's description said 2–4×; this is the corrected range.) The
+      train-to-held-out gap is largest on the real windows.
+    - **±focus is no longer symmetric.** The thin mask gives |I(+f) − I(−f)| = 0 by construction.
+      The rigorous field gives up to 0.12 on the real windows, and the kernels reproduce it
+      (0.116 and 0.074). So `focus_corners` now adds the −focus image whenever M3D is attached,
+      and D\*_PW takes the worst of the three corners.
+    - **Ablation 3, M3D in the loop.** `stochastic_pw`, λ 0/0.1/0.3, `w_mrc` 10, c = 30, seed 0.
+      Every mask is evaluated through the fitted M3D. Best manufacturable D\*_PW (mJ/cm²):
+
+    | optimized with | t2t | via | gds_7060_1635 |
+    |---|---|---|---|
+    | thin mask, card absorber (today's default) | 65.0 | 261.6 | none (EPE 45–61) |
+    | thin mask, rigorous absorber | 65.3 | **61.2** | none (EPE 2–8) |
+    | thin mask, rigorous absorber + kernels | **38.9** | 687.3 | none (EPE 9–21) |
+
+    - **Get the absorber right first.** With only the rigorous absorber, via D\*_PW drops
+      77% and the real window's EPE drops from 45–61 to 2–8. This costs nothing at run time.
+    - **Kernels in the loop are not a reliable gain.** They lower t2t by 40% but make via 11×
+      worse and the real window's EPE worse (9–21). The evaluator is the same surrogate, so
+      the loss is in the optimization, not a model mismatch. Per the measure-first rule, the
+      kernels stay an option (`fronts --m3d`) for evaluation, not a default for optimization.
+    - **Not measured:** the masks were not re-imaged with RCWA itself. On real windows the
+      surrogate still errs by 0.09–0.11 in intensity, and at seed 0 with a fixed c no
+      condition prints the real window under M3D. The card's absorber was not changed, so
+      findings 1–20 stay thin-mask results.
+
 ## Milestones (honest status)
 
 | | Scope | Status |
