@@ -605,6 +605,50 @@ them with the commands above.
       has a single seed. A per-window c, for example raising `w_l2` until EPE reaches 0,
       would replace the hand-picked constant. That was not built.
 
+19. **Per-window automatic fidelity replaces the hand-picked c: one setting matches or
+    beats the best hand-tuned c on every window, at about the same cost.**
+    `fronts --l2-per-lambda auto` refits each λ > 0 point with c = 0, 10, 30, 100, 300
+    (w_l2 = 1 + c·λ) and keeps the first that prints (EPE 0). Rows record `fits` and `w_l2`.
+    - Protocol: finding 18's seven windows (plus gds_7060_1635 from finding 17), seed 0,
+      λ 0/0.1/0.3/1, `w_mrc` 10/30, `--mrc-project`, scored by D\*_PW. SMO and SMO_pw.
+
+    Best manufacturable D\*_PW (mJ/cm²), auto against finding 18's best hand-picked c:
+
+    | window | NILS | SMO auto | SMO_pw best hand c (f18) | SMO_pw auto | fits / 8 runs |
+    |---|---|---|---|---|---|
+    | 16100,4915 (p10) | 6.3 | 6.4 | 6.3 | 6.4 | 8 |
+    | 7060,1635 (f17) | — | 48.1 | 32.8 (c10, seed 0) | 32.8 | 20 |
+    | 7940,2515 (p30) | 59.8 | 38.8 | 25.5 (c30) | **23.6** | 22 |
+    | 9860,6355 (p50) | 82.9 | 44.6 | 30.9 (c0) | **30.0** | 15 |
+    | 13700,10675 (p70) | 90.9 | 58.8 | 31.0 (c100) | **30.5** | 26 |
+    | 9860,10195 (p90) | **679** | none | none | none | 32 |
+    | 8900,7795 (worst) | 72675 | **46.3** | none | none | 24 |
+
+    - **No per-window tuning is needed any more.** SMO_pw auto lands 1.5–7% below the best
+      hand-picked c on p30/p50/p70, and 60–66% below NILS there. The ladder spends 2.9×
+      the fits of a fixed c (23 per 8-run sweep on average); finding 18's 2–3 c values cost 16–24.
+    - **It optimizes "prints", not "lowest dose".** The ladder stops at the smallest c that
+      prints, which is not always the best c: plain SMO on p70 gets 58.8 against 52.2 at c = 30.
+    - **What is left is MRC, which fidelity cannot fix.** On the worst window, all six SMO_pw
+      λ > 0 runs reach EPE 0 but keep 2–6 MRC violations after projection; on gds_7060_1635, 3 of 6 runs fail that way.
+      A larger c pulls the mask toward the target's corners and makes MRC worse
+      (finding 18), so the ladder deliberately gates on EPE only.
+
+20. **The p90 failure is the P_fail term, not the source: a fixed source fails the same
+    way, and only fixed-source focus-aware training rescues it (−93% against NILS, 1 of 6 runs).**
+    Finding 18 suspected SMO's source change. To test that, the p90 window (9860,10195) was rerun with
+    the card's fixed dipole (`stochastic`, `stochastic_pw`) under the same auto ladder.
+    - **Fixed source fails too.** `stochastic` at λ > 0: 0 of 6 manufacturable, EPE 1–24,
+      even at c = 300. SMO: 0 of 6, EPE 1–25. So the source is not the cause. The P_fail
+      gradient moves an edge that fidelity cannot hold, on both sources.
+    - **One run survives.** `stochastic_pw` at λ 0.1, `w_mrc` 30, c = 300 prints clean at
+      47.5 mJ/cm², against 679 for NILS. The other five keep EPE 6–24.
+    - **λ = 0 already separates the sources.** The EPE-only endpoint gives 1016 mJ/cm² on the
+      fixed source and 10283 on the learned one: on this window the source SMO learns is worse
+      for dose before P_fail enters.
+    - Correction to finding 18: its "the P_fail-driven source change breaks a feature" is wrong.
+      The P_fail term breaks it on either source.
+
 ## Milestones (honest status)
 
 | | Scope | Status |

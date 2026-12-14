@@ -38,7 +38,7 @@ class Knobs:
     """Agent-settable knobs; mirrors agent/knobs.schema.json."""
     iters: int = 100
     lr: float = 0.1
-    mask: str = "pixel"            # pixel | levelset
+    mask: str = "pixel"            # pixel | levelset | bspline (stride-4 control grid)
     beta: float = 4.0
     w_l2: float = 1.0
     w_pvb: float = 1.0
@@ -76,20 +76,30 @@ def step_policy(it: int, knobs: Knobs) -> tuple[float, bool, bool]:
 
 
 def defocus(i_min, card):
-    """The pw_focus_nm image at nominal dose, from aerials()' (defocus, -pw_dose) corner.
-    shortcut: +-focus give the same image to 1e-16 on the thin mask, so one corner covers the
-    window; add the -focus corner once M3D kernels (which break the symmetry) are non-zero."""
+    """The pw_focus_nm image at nominal dose, from aerials()' (defocus, -pw_dose) corner."""
     return i_min / (1 - card.pw_dose)
+
+
+def focus_corners(litho, m, i_min, card):
+    """Nominal-dose images at each defocus corner. +-focus give the same image to 1e-16 on a thin
+    mask, so +f covers the window; M3D breaks that (|I(+f)-I(-f)| up to 0.12 on real windows,
+    README finding 21), so a litho with M3D kernels also returns the -f image."""
+    neg = getattr(litho, "neg_focus", None)
+    return [defocus(i_min, card)] + ([neg(m)] if neg is not None and litho.m3d is not None else [])
 
 
 class Litho:
     """Forward model bundle: SOCS at nominal/defocus + resist."""
 
     def __init__(self, card: Card, shape, energy: float = 0.995, m3d=None):
-        self.card, self.m3d = card, m3d
+        self.card, self.m3d, self.shape = card, m3d, tuple(shape)
         self.nom = SOCS.build(card, shape, 0.0, energy)
         self.dfc = SOCS.build(card, shape, card.pw_focus_nm, energy)
+        self.neg = SOCS.build(card, shape, -card.pw_focus_nm, energy) if m3d is not None else None
         self.resist = GRFModel(card, shape)
+
+    def neg_focus(self, m):
+        return self.neg(self.transmission(m)).to(torch.float64)
 
     def transmission(self, m):
         return self.m3d(m, self.card) if self.m3d is not None else thin_mask(m, self.card)
@@ -136,7 +146,7 @@ def optimize(target: torch.Tensor, card: Card, knobs: Knobs = Knobs(), gauges: l
                  "pvb": (((z[1] - target) ** 2).sum() + ((z[2] - target) ** 2).sum()) / area}
         loss = knobs.w_l2 * terms["l2"] + knobs.w_pvb * terms["pvb"]
         if knobs.lambda_pfail > 0 and gauges:
-            aer = [i_nom, defocus(i_min, card)] if knobs.pw_pfail else [i_nom]
+            aer = [i_nom, *focus_corners(litho, m, i_min, card)] if knobs.pw_pfail else [i_nom]
             lp = torch.cat([log_pfail(litho.resist, i, gauges, knobs.tail) for i in aer])
             lp = torch.cat([lp, lp.new_tensor([math.log(knobs.pfail_floor)])])
             terms["log10_pfail"] = torch.logsumexp(lp, 0) / math.log(10)
@@ -195,6 +205,7 @@ def evaluate(mask: torch.Tensor, target: torch.Tensor, card: Card, litho: Litho 
         if yield_log10 is not None:
             out["dose_to_yield"] = dose_to_yield(litho.resist, i_nom, gauges, yield_log10, tail)
             # every focus in the window must meet the target on its own: the worst corner sets the dose
-            out["dose_to_yield_pw"] = max(out["dose_to_yield"], dose_to_yield(
-                litho.resist, defocus(i_min, card), gauges, yield_log10, tail, d0=out["dose_to_yield"]))
+            out["dose_to_yield_pw"] = max([out["dose_to_yield"]] + [dose_to_yield(
+                litho.resist, i, gauges, yield_log10, tail, d0=out["dose_to_yield"])
+                for i in focus_corners(litho, mask.to(torch.float64), i_min, card)])
     return out

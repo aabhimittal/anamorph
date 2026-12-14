@@ -40,7 +40,7 @@ class SourceLitho(Litho):
         fy, fx = torch.meshgrid(*[i.double() / (n * card.pixel_nm) for i, n in zip(self.idx, shape)], indexing="ij")
         fs = pts * card.na / card.wavelength_nm
         self.pupils, self.clear = [], []
-        for focus in (0.0, card.pw_focus_nm):
+        for focus in (0.0, card.pw_focus_nm) + ((-card.pw_focus_nm,) if m3d is not None else ()):
             p = pupil_components(fx[None] + fs[:, 0, None, None], fy[None] + fs[:, 1, None, None], card, focus)
             self.pupils.append(p.to(torch.complex64))                                    # (C, S, H, W)
             self.clear.append(pupil_components(fs[:, 0], fs[:, 1], card, focus).abs().pow(2).sum(0))  # (S,)
@@ -67,9 +67,14 @@ class SourceLitho(Litho):
         up = torch.zeros(self.shape, dtype=torch.complex128).index_put((iy[:, None], ix[None, :]), torch.fft.fft2(img))
         return torch.fft.ifft2(up).real * (my * mx / (ny * nx))   # (M/N)^2 field scaling, times the upsample
 
-    def aerials(self, m):
+    def _spec(self, m):
         iy, ix = (i % n for i, n in zip(self.idx, self.shape))
-        spec = torch.fft.fft2(self.transmission(m).to(torch.complex64))[..., iy[:, None], ix[None, :]]
-        w, d = self.weights(), self.card.pw_dose
+        return torch.fft.fft2(self.transmission(m).to(torch.complex64))[..., iy[:, None], ix[None, :]]
+
+    def aerials(self, m):
+        spec, w, d = self._spec(m), self.weights(), self.card.pw_dose
         i_nom = self._image(spec, 0, w)
         return i_nom, i_nom * (1 + d), self._image(spec, 1, w) * (1 - d)
+
+    def neg_focus(self, m):
+        return self._image(self._spec(m), 2, self.weights())

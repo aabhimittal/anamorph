@@ -67,6 +67,83 @@ def shot_count(mask: np.ndarray) -> int:
     return len(rectangles(mask))
 
 
+def _run(vals: np.ndarray, i: int) -> tuple[int, int]:
+    """(dist_l, dist_r) of the unit-step run around index i of a sorted 1D array (adabox get_dist_*)."""
+    lo = i
+    while lo > 0 and vals[lo] - vals[lo - 1] == 1:
+        lo -= 1
+    hi = i
+    while hi < len(vals) - 1 and vals[hi + 1] - vals[hi] == 1:
+        hi += 1
+    return i - lo, hi + 1 - i
+
+
+def _adabox_rect(free: np.ndarray, x0: int, y0: int) -> tuple[int, int, int, int]:
+    """adabox find_rectangle on a boolean grid; x = row, y = column, as OpenILT lists pixels."""
+    col = np.flatnonzero(free[:, y0])
+    dl, dr = _run(col, int(np.searchsorted(col, x0)))
+    row = np.flatnonzero(free[x0, :])
+    i = int(np.searchsorted(row, y0))
+    dd, du = _run(row, i)
+    ys = row[i - dd:i + du]
+
+    def window(y):
+        xs = np.flatnonzero(free[:, y])
+        j = int(np.searchsorted(xs, x0))
+        return xs[max(j - dl, 0):min(j + dr, len(xs))]
+
+    def walk(order):
+        last = order[0]
+        for y in order:
+            if np.any(np.diff(window(y)) != 1):
+                break
+            last = y
+        w = window(last)
+        return w.min(), w.max(), last
+
+    k = dd
+    lo_d, hi_d, y_d = walk(ys[k::-1])
+    lo_u, hi_u, y_u = walk(ys[k:])
+    return max(lo_d, lo_u), min(hi_d, hi_u), y_d, y_u
+
+
+def adabox_shots(mask: np.ndarray, seed: int = 0, searches: int = 4, shape=None) -> int:
+    """Shot count by adaptive-boxes (adabox, MIT, (c) 2019 J. F. Chango Perugachi), the decomposition
+    OpenILT and LithoBench report; ported so counts are comparable, seeded so they are reproducible.
+    Per 8-connected component: grow rectangles from `searches` random uncovered pixels, keep the one
+    with the largest (x2 - x1) * (y2 - y1), mark it covered, repeat. shape: nearest-resize first, as
+    OpenILT's ShotCounter does (512 x 512). The RNG stream matches np.random.seed(seed) in the original.
+    shortcut: separation value fixed at 1 (always 1 on a pixel grid); its 200 draws are still consumed."""
+    from scipy import ndimage
+    m = np.asarray(mask) > 0.5
+    if shape is not None:
+        m = m[np.arange(shape[0]) * m.shape[0] // shape[0]][:, np.arange(shape[1]) * m.shape[1] // shape[1]]
+    labels, n = ndimage.label(m, np.ones((3, 3), bool))
+    rng = np.random.RandomState(seed)
+    shots = 0
+    for lab in range(1, n + 1):
+        comp = labels == lab
+        rows, cols = np.nonzero(comp)
+        if len(np.unique(rows)) == 1 or len(np.unique(cols)) == 1:
+            shots += 1
+            continue
+        rng.rand(200)                                   # get_separation_value's draws
+        free = comp.copy()
+        while free.any():
+            pts = np.argwhere(free)                     # raster order, as the original's pixel list
+            best, area = None, -1
+            for _ in range(searches):
+                x0, y0 = pts[int(rng.rand() * len(pts))]
+                r = _adabox_rect(free, int(x0), int(y0))
+                a = (r[1] - r[0]) * (r[3] - r[2])
+                if a > area:
+                    best, area = r, a
+            x1, x2, y1, y2 = best
+            free[x1:x2 + 1, y1:y2 + 1] = False
+            shots += 1
+    return shots
+
+
 def ils_at_edges(aerial: torch.Tensor, target: np.ndarray, pixel_nm: float) -> torch.Tensor:
     """Image log-slope |grad I| / I (1/nm) at target boundary pixels (differentiable)."""
     t = torch.as_tensor(target > 0.5)
