@@ -695,16 +695,94 @@ them with the commands above.
       condition prints the real window under M3D. The card's absorber was not changed, so
       findings 1–20 stay thin-mask results.
 
+22. **Smoother mask parameterizations cut shots 19–42% at the same dose; the B-spline is
+    the simplest to write, but its via start is imperfect.**
+    `MaskParam(kind="bspline")` is a periodic cubic B-spline level set on a stride-4 control
+    grid, with 16× fewer variables than pixels and an interpolating start.
+    - Protocol: `stochastic`, λ 0/0.3, `w_mrc` 10, `--mrc-project`, seed 0, 100 iterations.
+      Shots use the adabox count (finding 24). Vertices are those of the multigon export.
+      All 18 runs print with EPE 0 and MRC 0.
+
+    | λ = 0.3 | D\*_PW pixel / level set / B-spline | adabox shots | multigon vertices |
+    |---|---|---|---|
+    | ls24 | 64.8 / 62.4 / 61.4 | 20 / 4 / 12 | 192 / 56 / 64 |
+    | t2t24 | 63.7 / **58.0** / 61.9 | 53 / 48 / **43** | 736 / 476 / **424** |
+    | via32 | **47.6** / 48.9 / 53.4 | 166 / 112 / **96** | 1621 / **896** / 1088 |
+
+    - **Dose barely changes, writing cost does.** D\*_PW stays within 12% across the three,
+      but B-spline masks need 19% (t2t) to 42% (via) fewer shots than pixel masks.
+    - **The B-spline's via start is imperfect.** Stride-4 control points round the drawn vias'
+      corners, so the B-spline starts 656 pixels off the target and ends 12% worse on via
+      D\*_PW. The level set is the safer default for contact layers.
+    - Export: `write_mask(fmt="multigon")` writes the 0.5 contour as curvilinear polygons to
+      GDS or OASIS, and `write_spline` writes periodic cubic B-splines as JSON. Both round-trip
+      to within 4 (multigon) and 8 (spline) pixels of the mask in the tests.
+
+23. **The neural initializer saves about 70% of the iterations: 30 iterations from its start
+    print as often as 100 from the target.**
+    `anamorph ninit` trains a 5-layer dilated CNN (`InitNet`, about 26k weights). Its labels
+    are the EPE-only ILT masks of 48 GDS windows sampled so they don't overlap the evaluation
+    windows. Binary cross-entropy against those labels falls from 0.235 (the identity start)
+    to 0.055.
+    - Protocol: the seven windows of findings 18–19, `stochastic`, λ 0/0.3, `w_mrc` 10,
+      `--mrc-project`, seed 0. 14 runs per arm.
+
+    | start, iterations | manufacturable (of 14) | total L2 (px) |
+    |---|---|---|
+    | target, 30 | 2 | 12443 |
+    | **InitNet, 30** | **8** | **6283** |
+    | target, 100 | 9 | 7129 |
+    | InitNet, 100 | 9 | 5932 |
+
+    - **The gain is in convergence, not in the end point.** At 100 iterations both starts
+      print 9 of 14 runs. The net's masks are closer to target (−17% L2). At λ 0.3, D\*_PW moves
+      −6% to +8% per window in both directions; at λ 0 two windows sit above 1000 mJ/cm² from
+      either start.
+    - **Not measured:** other seeds, and whether 48 windows from one layout generalize to
+      another design. This completes ablation 3's learned components: with M3D (finding 21),
+      the initializer pays for itself and the kernels do not.
+
+24. **Shot counts are now comparable with OpenILT's code, but OpenILT's published shot
+    table is not reproducible from its own shipped masks.** `adabox_shots` is a seeded port of
+    adaptive-boxes, the counter OpenILT and LithoBench report. On 14 (mask, seed) pairs, and on
+    OpenILT's shipped `MOSAIC_test10.png` for seeds 0–2 (161 / 158 / 169), it matches the original
+    run through OpenILT's `ShotCounter` path exactly. With finding 6's protocol
+    (`tiera --protocol simpleilt --gradient openilt --shots`), anamorph and OpenILT reproduce the
+    same masks, so L2/PVB/EPE equal finding 6's, but the shots come out 21–80% below the README table.
+    - **The gap is in the table.** Counting OpenILT's own shipped masks gives the same numbers,
+      and no single resolution matches the table. Case 10 gives 161 / 359 / 714 at 512² / 1024² /
+      2048² against a published 809. Case 1 gives 393 / 850 / 1768 against 723.
+    - So M0's shot counts are comparable with OpenILT's code but not with its README, like L2
+      and PVB in finding 6.
+
+25. **Scale-out (M3): distributed tiling is bit-identical; the LLM driver and GPU paths
+    are built but unmeasured here.**
+    - **Tiling:** `run_tiled` under `torch.distributed` gives rank r windows r, r + world, …
+      and reassembles each pass with one `all_reduce`. Across 3 gloo processes the result is
+      bit-identical to one process. The NCCL path (`.cuda()` buffers) is untested: there is no GPU here.
+    - **CPU throughput** (`anamorph bench`, 4 threads): 52 / 478 / 2162 ms per iteration at
+      128² / 256² / 512², and 1327 ms at 256² with the P_fail term. The `--device cuda` path is
+      untested.
+    - **LLM driver:** `agent/llm.py` has Claude propose a knob setting each round through a
+      JSON-schema structured output. `load_knobs` validates every proposal at the same boundary
+      as the random baseline, and a rejected proposal goes back to the model with its reason.
+      It stops on a wall-clock budget, a token budget or a refusal, and reports USD spend. It
+      is mock-tested only, since no API key was available.
+    - **Ablations 2 and 4, random side only** (`anamorph search`, t2t, 1 h each). Random search
+      found D\*_PW 57.5 mJ/cm² in 56 trials. Without the ground-truth gate it found the same
+      point, because 55 of 56 trials passed the gate anyway. t2t is too easy to show reward
+      hacking, so ablation 4 needs a harder clip (the p90 window) and the LLM run.
+
 ## Milestones (honest status)
 
 | | Scope | Status |
 |---|---|---|
-| M0 | OpenILT/LithoBench reproduction, deterministic CI | **OpenILT: done against its code, not against its README table** (finding 6). We match OpenILT @dabb97c within 3e-5 on all 10 cases, but the README table is +5.9% / +7.5% off even for OpenILT's own code, so a 5% gate against that table fails for both. **LithoBench CurvMulti: done**, within 0.03% of its published numbers on all 10 cases, and its shipped resist labels match with 0 pixels different (finding 7). Dataset-label parity and MaskOpt are blocked (no download / no public release). Shot counts use a greedy cover, not adabox, so they are not comparable |
+| M0 | OpenILT/LithoBench reproduction, deterministic CI | **OpenILT: done against its code, not against its README table** (finding 6). We match OpenILT @dabb97c within 3e-5 on all 10 cases, but the README table is +5.9% / +7.5% off even for OpenILT's own code, so a 5% gate against that table fails for both. **LithoBench CurvMulti: done**, within 0.03% of its published numbers on all 10 cases, and its shipped resist labels match with 0 pixels different (finding 7). Dataset-label parity and MaskOpt are blocked (no download / no public release). Shot counts use a seeded adabox port that matches OpenILT's counter exactly; its published shot table is not reproducible from its own masks (finding 24) |
 | M1 | Anamorphic Abbe/SOCS + GRF P_fail + MC validation | **Done** on CPU, including vector, obscuration, the saddlepoint tail and the MC gate |
-| M2 | Learned M3D vs rigorous reference; curvilinear MRC; EUV clips v0 | Operator, fitting loop, MRC and clips v0 are in. **No rigorous RCWA/FDTD reference yet**, so the M3D kernels stay at zero |
-| M3 | Multi-GPU full chip, agentic layer, paper | Tiling and healing run on a single device. The agent boundary and random-search baseline are in. **No NCCL and no LLM driver** |
+| M2 | Learned M3D vs rigorous reference; curvilinear MRC; EUV clips v0 | **Done on CPU.** An S-matrix RCWA reference (`harness/rcwa.py`, Parratt-checked) gives fitted M3D kernels that cut held-out image error 1.4–2.9×. In the loop they do not pay for themselves (finding 21) |
+| M3 | Multi-GPU full chip, agentic layer, paper | Distributed tiling is bit-identical across 3 gloo ranks; the NCCL path, the LLM driver and the CUDA benchmark are built but **unmeasured** (no GPU or API key here). Paper not written (finding 25) |
 
-Not implemented: B-spline masks, a neural initializer, multigon/spline export, and a GPU benchmark (no GPU was available during development).
+Not measured: any GPU or NCCL run, a real LLM search run (ablation 2's LLM side and ablation 4 on a hard clip), and the neural initializer across designs.
 
 ## Caveats
 
