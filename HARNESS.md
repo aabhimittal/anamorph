@@ -43,7 +43,8 @@ A result that fails its checker counts as a failure, never as a lower score.
 
 - **Imaging:** full Abbe (every source point and polarization component, no truncation)
   against the truncated SOCS used by the optimizer [`harness/rigorous_ref.py`]. Rigorous
-  M3D (RCWA/FDTD) is not attached yet, so no M3D claim is in scope.
+  M3D is an S-matrix RCWA of the absorber stack [`harness/rcwa.py`]; fitted M3D kernels
+  are judged against it on held-out clips (README finding 21).
 - **Stochastics:** an independent NumPy Monte-Carlo photon→acid sampler
   [`harness/mc_stochastic.py`]. A reported P_fail must be within **2×** of the MC estimate
   wherever MC resolves it: at least 10 failures and P ≥ 1e-6. Below that floor the
@@ -62,3 +63,6 @@ bootstrap 95% CIs.
 2. Random or BO search instead of the LLM, at equal budget.
 3. Without the learned components (M3D correction, neural initializer).
 4. Agent without the ground-truth gate, to quantify reward hacking.
+
+Status: 3 is done (README findings 21, 23). 2 and 4 have their random-search side only
+(finding 25); the LLM side needs an API key.
